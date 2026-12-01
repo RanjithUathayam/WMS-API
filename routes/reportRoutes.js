@@ -9,5 +9,7 @@ router.get('/inventorydetails', reportController.getInventoryDetailsReport);
 router.get('/warehousestock', reportController.getWarehouseStockReport);
 router.get('/warehousestockdetails', reportController.getWarehouseStockDetailsReport);
 router.get('/picking', reportController.getPickingHistoryReport);
+router.get('/rackinventory', reportController.getRackInventoryReport);
+router.get('/racktransactions', reportController.getRackTransactionReport);
 
 module.exports = router;

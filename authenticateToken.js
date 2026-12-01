@@ -151,6 +151,12 @@ const authenticateToken = async (req, res, next) => {
     { endpoint: '/warehousestock',pattern:'report_inventory_list', moduleName: 'Warehouse Stock Report', type:'List' },
     { endpoint: '/warehousestockdetails',pattern:'report_inventory_list', moduleName: 'Warehouse Stock Details Report', type:'List' },
     { endpoint: '/picking',pattern:'report_picking_list', moduleName: 'Picking History Report', type:'List' },
+    // Rack stock (T_RACK_INVENTORY) on the web Inventory menu, and the Rack Store / Picking
+    // transaction report. Distinct first segments from the HHT /api/rack/* routes (/rackwarehouses,
+    // /rackscan, /rackitem, /racksave, /rackhistory) — matching is exact, so no collision.
+    // The Rack Inventory drill-down calls /racktransactions too, so grant both together.
+    { endpoint: '/rackinventory',pattern:'inventory_rack_list', moduleName: 'Rack Inventory', type:'List' },
+    { endpoint: '/racktransactions',pattern:'report_rackManagement_list', moduleName: 'Rack Management Report', type:'List' },
 
     // Label Print Configuration & Printing (routes/labelPrintRoutes.js, mounted at /api/label-print).
     // '/job' covers both POST /job (create) and GET /job/:printJobId/preview — same first segment.

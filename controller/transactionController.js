@@ -29,42 +29,22 @@ async function inventoryList(req, res) {
 
         if (type == 'Inventory')
         {
-            if(itemname || itemCode || itemgroup || binid || craneid){
-                invQuery = `WITH tp AS (
-                    SELECT scm.InCrane, ls.BinID, ls.EquipmentNo, ls.LocationID, ls.BinWeight,
-                        ROW_NUMBER() OVER (PARTITION BY ls.BinID ORDER BY scm.InCrane) AS row_num
-                    FROM SideCraneMap scm WITH (NOLOCK)
-                    INNER JOIN LocationSpecification ls WITH (NOLOCK) ON scm.SideID = ls.Side
-                    WHERE BinID IS NOT NULL
-                )
-                SELECT ${exportStr} tp.InCrane AS CraneID, tp.EquipmentNo AS ShuttleID,
-                    COALESCE(inv.AisleNo, '') AS AisleNo, inv.BinID, inv.ItemCode AS MaterialCode,
-                    inv.ItemName AS MaterialName, tp.LocationID, inv.ItemGroup AS MaterialGroup,
-                    inv.Quantity, inv.OutQuantity ,inv.UserName,
-                    (CONVERT(VARCHAR(10), inv.UpdatedDate, 103) + ' ' + CONVERT(VARCHAR(10), inv.UpdatedDate, 108)) AS AccessedDate,
-                    inv.GrossWeight, tp.BinWeight
-                FROM Inv_PalletDetails inv WITH (NOLOCK)
-                LEFT JOIN tp ON inv.BinID = tp.BinID AND tp.row_num = 1
-                WHERE inv.ItemCode != '' AND inv.ItemCode IS NOT NULL`;
-            }
-            else{
-                invQuery = `WITH tp AS (
-                    SELECT scm.InCrane, ls.BinID, ls.EquipmentNo, ls.LocationID, ls.BinWeight,
-                        ROW_NUMBER() OVER (PARTITION BY ls.BinID ORDER BY scm.InCrane) AS row_num
-                    FROM SideCraneMap scm WITH (NOLOCK)
-                    INNER JOIN LocationSpecification ls WITH (NOLOCK) ON scm.SideID = ls.Side
-                    WHERE BinID IS NOT NULL
-                )
-                SELECT ${exportStr} tp.InCrane AS CraneID, tp.EquipmentNo AS ShuttleID,
-                    COALESCE(inv.AisleNo, '') AS AisleNo, inv.BinID, inv.ItemCode AS MaterialCode,
-                    inv.ItemName AS MaterialName, tp.LocationID, inv.ItemGroup AS MaterialGroup,
-                    inv.Quantity, inv.OutQuantity ,inv.UserName,
-                    (CONVERT(VARCHAR(10), inv.UpdatedDate, 103) + ' ' + CONVERT(VARCHAR(10), inv.UpdatedDate, 108)) AS AccessedDate,
-                    inv.GrossWeight, tp.BinWeight
-                FROM Inv_PalletDetails inv WITH (NOLOCK)
-                LEFT JOIN tp ON inv.BinID = tp.BinID AND tp.row_num = 1
-                WHERE inv.ItemCode != '' AND inv.ItemCode IS NOT NULL`;
-            }
+            // SideCraneMap table is not available in this DB; location details come directly from LocationSpecification
+            invQuery = `WITH tp AS (
+                SELECT ls.BinID, ls.EquipmentNo, ls.LocationID, ls.BinWeight,
+                    ROW_NUMBER() OVER (PARTITION BY ls.BinID ORDER BY ls.id) AS row_num
+                FROM LocationSpecification ls WITH (NOLOCK)
+                WHERE ls.BinID IS NOT NULL AND ls.BinID != ''
+            )
+            SELECT ${exportStr} tp.EquipmentNo AS ShuttleID,
+                COALESCE(inv.AisleNo, '') AS AisleNo, inv.BinID, inv.ItemCode AS MaterialCode,
+                inv.ItemName AS MaterialName, tp.LocationID, inv.ItemGroup AS MaterialGroup,
+                inv.Quantity, inv.OutQuantity ,inv.UserName,
+                (CONVERT(VARCHAR(10), inv.UpdatedDate, 103) + ' ' + CONVERT(VARCHAR(10), inv.UpdatedDate, 108)) AS AccessedDate,
+                inv.GrossWeight, tp.BinWeight
+            FROM Inv_PalletDetails inv WITH (NOLOCK)
+            LEFT JOIN tp ON inv.BinID = tp.BinID AND tp.row_num = 1
+            WHERE inv.ItemCode != '' AND inv.ItemCode IS NOT NULL`;
 
             cntQry = `SELECT COUNT(1) AS TotalCount FROM Inv_PalletDetails WITH (NOLOCK) WHERE 1=1`;
 
@@ -81,8 +61,8 @@ async function inventoryList(req, res) {
                 cntQry += ` AND ItemGroup LIKE '${itemgroup}%'`;
             }
             if (craneid && craneid !== 'All') {
-                invQuery += ` AND tp.InCrane LIKE '${craneid}%'`;
-                cntQry += ` AND tp.InCrane LIKE '${craneid}%'`;
+                invQuery += ` AND tp.EquipmentNo LIKE '${craneid}%'`;
+                cntQry += ` AND BinID IN (SELECT BinID FROM LocationSpecification WITH (NOLOCK) WHERE EquipmentNo LIKE '${craneid}%')`;
             }
             if (binid) {
                 invQuery += ` AND inv.BinID LIKE '${binid}%'`;
@@ -91,7 +71,7 @@ async function inventoryList(req, res) {
             if(sortKey){
                 invQuery += ` order by ${sortKey}  ${sortFormat}`;
             }else{
-                invQuery += ` order by tp.InCrane desc, UpdatedDate desc`;
+                invQuery += ` order by inv.UpdatedDate desc`;
             }
 
         }

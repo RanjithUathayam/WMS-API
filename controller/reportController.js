@@ -42,5 +42,7 @@ module.exports = {
     getInventoryDetailsReport: makeReportHandler('Inventory Details Report', service.getInventoryDetailsReportAsync, service.getInventoryDetailsReportExportAsync),
     getWarehouseStockReport: makeReportHandler('Warehouse Stock Report', service.getWarehouseStockReportAsync, service.getWarehouseStockReportExportAsync),
     getWarehouseStockDetailsReport: makeReportHandler('Warehouse Stock Details Report', service.getWarehouseStockDetailsReportAsync, service.getWarehouseStockDetailsReportExportAsync),
+    getRackInventoryReport: makeReportHandler('Rack Inventory Report', service.getRackInventoryReportAsync, service.getRackInventoryReportExportAsync),
+    getRackTransactionReport: makeReportHandler('Rack Management Report', service.getRackTransactionReportAsync, service.getRackTransactionReportExportAsync),
     getPickingHistoryReport: makeReportHandler('Picking History Report', service.getPickingHistoryReportAsync, service.getPickingHistoryReportExportAsync)
 };

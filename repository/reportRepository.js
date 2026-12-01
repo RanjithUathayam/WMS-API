@@ -480,7 +480,138 @@ async function getPickingHistoryReportForExport(filters, { orderBy, maxRows }) {
     return runFullQuery({ ...q, orderBy, maxRows });
 }
 
+// ---------------------------------------------------------------------------
+// Rack Inventory Report — current loose-item stock per rack (T_RACK_INVENTORY,
+// written by Rack Store / Rack Picking on the HHT). One row per (warehouse, rack,
+// item). Rack stock is its own ledger, separate from the pallet/box T_INVENTORY,
+// so it is reported on its own and never summed into the Warehouse Stock Report.
+// LabelledPieces = labelled pieces (T_RACK_ITEM_TAG) currently STORED in that rack
+// for that item; bare-ItemCode scans have no tag, so it can be lower than Quantity.
+// ---------------------------------------------------------------------------
+function buildRackInventoryQuery(filters) {
+    const conditions = [];
+    const replacements = {};
+
+    if (!filters.includeEmpty) { conditions.push('ri.Quantity > 0'); }
+    if (filters.warehouseCode) { conditions.push('ri.WarehouseCode = :warehouseCode'); replacements.warehouseCode = filters.warehouseCode; }
+    if (filters.rackCode) { conditions.push('ri.LocationCode LIKE :rackCode'); replacements.rackCode = `%${filters.rackCode}%`; }
+    if (filters.itemCode) { conditions.push('ri.ItemCode LIKE :itemCode'); replacements.itemCode = `%${filters.itemCode}%`; }
+    if (filters.itemName) { conditions.push('mp.ItemName LIKE :itemName'); replacements.itemName = `%${filters.itemName}%`; }
+    if (filters.itemGroup) { conditions.push('(ri.ItemGroup LIKE :itemGroup OR mp.ItemGroup LIKE :itemGroup)'); replacements.itemGroup = `%${filters.itemGroup}%`; }
+    if (filters.search) {
+        conditions.push(`(ri.WarehouseCode LIKE :search OR ri.LocationCode LIKE :search OR ri.ItemCode LIKE :search
+            OR ri.ItemGroup LIKE :search OR ri.CreatedBy LIKE :search OR ri.UpdatedBy LIKE :search OR ${MASTER_PART_SEARCH})`);
+        replacements.search = `%${filters.search}%`;
+    }
+
+    return {
+        selectColumns: `
+            ri.RackInventoryID AS RackInventoryID, ri.WarehouseCode AS WarehouseCode, ri.LocationCode AS RackCode,
+            ri.ItemCode AS ItemCode, ri.ItemGroup AS RackItemGroup, ri.Quantity AS Quantity,
+            ISNULL(tg.LabelledPieces, 0) AS LabelledPieces,
+            ri.CreatedBy AS CreatedBy, ri.CreatedAt AS FirstStoredAt,
+            ISNULL(ri.UpdatedBy, ri.CreatedBy) AS LastUpdatedBy, ISNULL(ri.UpdatedAt, ri.CreatedAt) AS LastUpdatedAt,
+            ${MASTER_PART_SELECT}
+        `,
+        fromJoin: `
+            T_RACK_INVENTORY ri WITH (NOLOCK)
+            ${MASTER_PART_JOIN.replace('%ALIAS%', 'ri')}
+            OUTER APPLY (
+                SELECT COUNT(*) AS LabelledPieces
+                FROM T_RACK_ITEM_TAG t WITH (NOLOCK)
+                WHERE t.WarehouseCode = ri.WarehouseCode AND t.LocationCode = ri.LocationCode
+                  AND t.ItemCode = ri.ItemCode AND t.Status = 'STORED'
+            ) tg
+        `,
+        whereSql: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+        groupBy: null,
+        sumSelect: `SUM(ri.Quantity) AS Quantity, SUM(ISNULL(tg.LabelledPieces, 0)) AS LabelledPieces,
+            COUNT(DISTINCT ri.WarehouseCode + '|' + ri.LocationCode) AS RackCount, COUNT(DISTINCT ri.ItemCode) AS ItemCount`,
+        replacements
+    };
+}
+
+async function getRackInventoryReport(filters, { offset, pageSize, orderBy }) {
+    const q = buildRackInventoryQuery(filters);
+    return runPagedQuery({ ...q, orderBy, offset, pageSize });
+}
+
+async function getRackInventoryReportForExport(filters, { orderBy, maxRows }) {
+    const q = buildRackInventoryQuery(filters);
+    return runFullQuery({ ...q, orderBy, maxRows });
+}
+
+// ---------------------------------------------------------------------------
+// Rack Management Report — every Rack Store / Rack Picking line
+// (T_RACK_TRANSACTION_DETAIL joined to its T_RACK_TRANSACTION header), with the
+// rack quantity before/after each line. StoredQty / PickedQty split Qty by type
+// so the totals show inward vs outward movement for the filtered set.
+// ---------------------------------------------------------------------------
+function buildRackTransactionQuery(filters) {
+    const conditions = [];
+    const replacements = {};
+
+    if (filters.transactionType) { conditions.push('t.TransactionType = :transactionType'); replacements.transactionType = filters.transactionType; }
+    if (filters.transactionNo) { conditions.push('t.TransactionNo LIKE :transactionNo'); replacements.transactionNo = `%${filters.transactionNo}%`; }
+    if (filters.warehouseCode) { conditions.push('t.WarehouseCode = :warehouseCode'); replacements.warehouseCode = filters.warehouseCode; }
+    if (filters.rackCode) { conditions.push('t.LocationCode LIKE :rackCode'); replacements.rackCode = `%${filters.rackCode}%`; }
+    if (filters.exactRackCode) { conditions.push('t.LocationCode = :exactRackCode'); replacements.exactRackCode = filters.exactRackCode; }
+    if (filters.itemCode) { conditions.push('d.ItemCode LIKE :itemCode'); replacements.itemCode = `%${filters.itemCode}%`; }
+    if (filters.exactItemCode) { conditions.push('d.ItemCode = :exactItemCode'); replacements.exactItemCode = filters.exactItemCode; }
+    if (filters.itemName) { conditions.push('mp.ItemName LIKE :itemName'); replacements.itemName = `%${filters.itemName}%`; }
+    if (filters.grnNo) { conditions.push('d.GRNNo LIKE :grnNo'); replacements.grnNo = `%${filters.grnNo}%`; }
+    if (filters.createdBy) { conditions.push('t.CreatedBy LIKE :createdBy'); replacements.createdBy = `%${filters.createdBy}%`; }
+    if (filters.fromDate) { conditions.push('t.CreatedAt >= CAST(:fromDate AS DATE)'); replacements.fromDate = filters.fromDate; }
+    if (filters.toDate) { conditions.push('t.CreatedAt < DATEADD(DAY, 1, CAST(:toDate AS DATE))'); replacements.toDate = filters.toDate; }
+    if (filters.search) {
+        conditions.push(`(t.TransactionNo LIKE :search OR t.TransactionType LIKE :search OR t.WarehouseCode LIKE :search OR t.LocationCode LIKE :search
+            OR d.ItemCode LIKE :search OR d.ItemGroup LIKE :search OR d.ItemType LIKE :search OR d.GRNNo LIKE :search
+            OR d.UniqueNumber LIKE :search OR t.CreatedBy LIKE :search OR t.DeviceID LIKE :search OR ${MASTER_PART_SEARCH})`);
+        replacements.search = `%${filters.search}%`;
+    }
+
+    return {
+        selectColumns: `
+            d.RackTransactionDetailID AS RackTransactionDetailID, t.RackTransactionID AS RackTransactionID,
+            t.TransactionNo AS TransactionNo, t.TransactionType AS TransactionType,
+            t.WarehouseCode AS WarehouseCode, t.LocationCode AS RackCode, d.LineNum AS LineNum,
+            d.ItemCode AS ItemCode, d.ItemGroup AS RackItemGroup, d.ItemType AS ItemType, d.GRNNo AS GRNNo,
+            d.UniqueNumber AS UniqueNumber, d.Qty AS Qty,
+            CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END AS StoredQty,
+            CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END AS PickedQty,
+            d.QtyBefore AS QtyBefore, d.QtyAfter AS QtyAfter,
+            t.CreatedBy AS CreatedBy, t.CreatedAt AS CreatedAt, t.DeviceID AS DeviceID,
+            ${MASTER_PART_SELECT}
+        `,
+        fromJoin: `
+            T_RACK_TRANSACTION_DETAIL d WITH (NOLOCK)
+            INNER JOIN T_RACK_TRANSACTION t WITH (NOLOCK) ON t.RackTransactionID = d.RackTransactionID
+            ${MASTER_PART_JOIN.replace('%ALIAS%', 'd')}
+        `,
+        whereSql: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+        groupBy: null,
+        sumSelect: `SUM(CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END) AS StoredQty,
+            SUM(CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END) AS PickedQty,
+            COUNT(DISTINCT t.RackTransactionID) AS TransactionCount`,
+        replacements
+    };
+}
+
+async function getRackTransactionReport(filters, { offset, pageSize, orderBy }) {
+    const q = buildRackTransactionQuery(filters);
+    return runPagedQuery({ ...q, orderBy, offset, pageSize });
+}
+
+async function getRackTransactionReportForExport(filters, { orderBy, maxRows }) {
+    const q = buildRackTransactionQuery(filters);
+    return runFullQuery({ ...q, orderBy, maxRows });
+}
+
 module.exports = {
+    getRackInventoryReport,
+    getRackInventoryReportForExport,
+    getRackTransactionReport,
+    getRackTransactionReportForExport,
     getPreBinningReport,
     getPreBinningReportForExport,
     getPalletMappingReport,

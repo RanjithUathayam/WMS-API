@@ -595,8 +595,182 @@ async function getPickingHistoryReportExportAsync(query) {
     return { rows, columns: PICKINGHISTORY_EXPORT_COLUMNS };
 }
 
+// ---------------------------------------------------------------------------
+// Rack Inventory Report (current stock per rack / item — T_RACK_INVENTORY)
+// ---------------------------------------------------------------------------
+const RACKINVENTORY_SORT_COLUMNS = {
+    warehouseCode: 'WarehouseCode', rackCode: 'RackCode', itemCode: 'ItemCode', 'itemMaster.itemName': 'MasterItemName',
+    itemGroup: 'RackItemGroup', quantity: 'Quantity', labelledPieces: 'LabelledPieces',
+    firstStoredAt: 'FirstStoredAt', lastUpdatedAt: 'LastUpdatedAt', lastUpdatedBy: 'LastUpdatedBy'
+};
+const RACKINVENTORY_DEFAULT_ORDER = 'WarehouseCode ASC, RackCode ASC, ItemCode ASC';
+const RACKINVENTORY_TIE_BREAK = 'RackInventoryID ASC';
+const RACKINVENTORY_EXPORT_COLUMNS = [
+    { header: 'Warehouse', data: 'WarehouseCode' }, { header: 'Rack', data: 'RackCode' },
+    { header: 'Item Code', data: 'ItemCode' }, { header: 'Item Name', data: 'MasterItemName' },
+    { header: 'Item Group', data: 'RackItemGroup' }, { header: 'Quantity', data: 'Quantity' },
+    { header: 'Labelled Pieces', data: 'LabelledPieces' }, { header: 'Category', data: 'Category' },
+    { header: 'Color', data: 'Color' }, { header: 'Size', data: 'Size' }, { header: 'Style', data: 'Style' },
+    { header: 'First Stored By', data: 'CreatedBy' }, { header: 'First Stored At', data: 'FirstStoredAt' },
+    { header: 'Last Updated By', data: 'LastUpdatedBy' }, { header: 'Last Updated At', data: 'LastUpdatedAt' }
+];
+
+/** Appends a unique tie-break so OFFSET paging is stable when the chosen sort column has duplicates. */
+function withTieBreak(orderBy, tieBreak) {
+    return orderBy.includes(tieBreak.split(' ')[0]) ? orderBy : `${orderBy}, ${tieBreak}`;
+}
+
+function isTruthyFlag(value) {
+    const v = trimOrUndefined(value);
+    return v !== undefined && ['1', 'true', 'yes', 'y'].includes(v.toLowerCase());
+}
+
+function toRackInventoryFilters(query) {
+    return {
+        warehouseCode: trimOrUndefined(query.warehouseCode),
+        rackCode: trimOrUndefined(query.rackCode),
+        itemCode: trimOrUndefined(query.itemCode),
+        itemName: trimOrUndefined(query.itemName),
+        itemGroup: trimOrUndefined(query.itemGroup),
+        includeEmpty: isTruthyFlag(query.includeEmpty),
+        search: trimOrUndefined(query.search)
+    };
+}
+
+function toRackInventoryDto(row) {
+    return {
+        rackInventoryId: row.RackInventoryID,
+        warehouseCode: row.WarehouseCode,
+        rackCode: row.RackCode,
+        itemCode: row.ItemCode,
+        itemGroup: row.RackItemGroup || row.MasterItemGroup || null,
+        quantity: toNumberOrNull(row.Quantity),
+        labelledPieces: Number(row.LabelledPieces) || 0,
+        createdBy: row.CreatedBy || null,
+        firstStoredAt: row.FirstStoredAt || null,
+        lastUpdatedBy: row.LastUpdatedBy || null,
+        lastUpdatedAt: row.LastUpdatedAt || null,
+        itemMaster: buildItemMaster(row)
+    };
+}
+
+async function getRackInventoryReportAsync(query) {
+    const filters = toRackInventoryFilters(query);
+    const { page, pageSize, offset } = normalizePaging(query);
+    const orderBy = withTieBreak(resolveSort(query, RACKINVENTORY_SORT_COLUMNS, RACKINVENTORY_DEFAULT_ORDER), RACKINVENTORY_TIE_BREAK);
+
+    const { rows, totalRecords, totals } = await repository.getRackInventoryReport(filters, { offset, pageSize, orderBy });
+    return {
+        data: rows.map(toRackInventoryDto),
+        pagination: buildPagination(page, pageSize, totalRecords),
+        totals: toTotals(totals, { Quantity: 'quantity', LabelledPieces: 'labelledPieces', RackCount: 'rackCount', ItemCount: 'itemCount' })
+    };
+}
+
+async function getRackInventoryReportExportAsync(query) {
+    const filters = toRackInventoryFilters(query);
+    const orderBy = withTieBreak(resolveSort(query, RACKINVENTORY_SORT_COLUMNS, RACKINVENTORY_DEFAULT_ORDER), RACKINVENTORY_TIE_BREAK);
+    const rows = await repository.getRackInventoryReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
+    return { rows, columns: RACKINVENTORY_EXPORT_COLUMNS };
+}
+
+// ---------------------------------------------------------------------------
+// Rack Management Report (Rack Store / Rack Picking transaction lines)
+// ---------------------------------------------------------------------------
+const RACK_TRANSACTION_TYPES = ['STORE', 'PICK'];
+const RACKTRANSACTION_SORT_COLUMNS = {
+    transactionNo: 'TransactionNo', transactionType: 'TransactionType', warehouseCode: 'WarehouseCode', rackCode: 'RackCode',
+    itemCode: 'ItemCode', 'itemMaster.itemName': 'MasterItemName', grnNo: 'GRNNo', qty: 'Qty', storedQty: 'StoredQty',
+    pickedQty: 'PickedQty', qtyBefore: 'QtyBefore', qtyAfter: 'QtyAfter', createdBy: 'CreatedBy', createdAt: 'CreatedAt'
+};
+const RACKTRANSACTION_DEFAULT_ORDER = 'CreatedAt DESC';
+const RACKTRANSACTION_TIE_BREAK = 'RackTransactionDetailID DESC';
+const RACKTRANSACTION_EXPORT_COLUMNS = [
+    { header: 'Transaction No', data: 'TransactionNo' }, { header: 'Type', data: 'TransactionType' },
+    { header: 'Date', data: 'CreatedAt' }, { header: 'Warehouse', data: 'WarehouseCode' }, { header: 'Rack', data: 'RackCode' },
+    { header: 'Line', data: 'LineNum' }, { header: 'Item Code', data: 'ItemCode' }, { header: 'Item Name', data: 'MasterItemName' },
+    { header: 'Item Group', data: 'RackItemGroup' }, { header: 'Item Type', data: 'ItemType' }, { header: 'GRN No', data: 'GRNNo' },
+    { header: 'Unique No', data: 'UniqueNumber' }, { header: 'Stored Qty', data: 'StoredQty' }, { header: 'Picked Qty', data: 'PickedQty' },
+    { header: 'Rack Qty Before', data: 'QtyBefore' }, { header: 'Rack Qty After', data: 'QtyAfter' },
+    { header: 'User', data: 'CreatedBy' }, { header: 'Device', data: 'DeviceID' }
+];
+
+function toRackTransactionType(value) {
+    const type = trimOrUndefined(value);
+    return type && RACK_TRANSACTION_TYPES.includes(type.toUpperCase()) ? type.toUpperCase() : undefined;
+}
+
+function toRackTransactionFilters(query) {
+    return {
+        transactionType: toRackTransactionType(query.transactionType),
+        transactionNo: trimOrUndefined(query.transactionNo),
+        warehouseCode: trimOrUndefined(query.warehouseCode),
+        rackCode: trimOrUndefined(query.rackCode),
+        // exact* are used by the Rack Inventory drill-down (one rack + one item), the plain ones are "contains" filters.
+        exactRackCode: trimOrUndefined(query.exactRackCode),
+        itemCode: trimOrUndefined(query.itemCode),
+        exactItemCode: trimOrUndefined(query.exactItemCode),
+        itemName: trimOrUndefined(query.itemName),
+        grnNo: trimOrUndefined(query.grnNo),
+        createdBy: trimOrUndefined(query.createdBy),
+        fromDate: trimOrUndefined(query.fromDate),
+        toDate: trimOrUndefined(query.toDate),
+        search: trimOrUndefined(query.search)
+    };
+}
+
+function toRackTransactionDto(row) {
+    return {
+        rackTransactionDetailId: row.RackTransactionDetailID,
+        rackTransactionId: row.RackTransactionID,
+        transactionNo: row.TransactionNo,
+        transactionType: row.TransactionType,
+        warehouseCode: row.WarehouseCode,
+        rackCode: row.RackCode,
+        lineNum: row.LineNum,
+        itemCode: row.ItemCode,
+        itemGroup: row.RackItemGroup || row.MasterItemGroup || null,
+        itemType: row.ItemType || null,
+        grnNo: row.GRNNo || null,
+        uniqueNumber: row.UniqueNumber || null,
+        qty: toNumberOrNull(row.Qty),
+        storedQty: toNumberOrNull(row.StoredQty),
+        pickedQty: toNumberOrNull(row.PickedQty),
+        qtyBefore: toNumberOrNull(row.QtyBefore),
+        qtyAfter: toNumberOrNull(row.QtyAfter),
+        createdBy: row.CreatedBy,
+        createdAt: row.CreatedAt,
+        deviceId: row.DeviceID || null,
+        itemMaster: buildItemMaster(row)
+    };
+}
+
+async function getRackTransactionReportAsync(query) {
+    const filters = toRackTransactionFilters(query);
+    const { page, pageSize, offset } = normalizePaging(query);
+    const orderBy = withTieBreak(resolveSort(query, RACKTRANSACTION_SORT_COLUMNS, RACKTRANSACTION_DEFAULT_ORDER), RACKTRANSACTION_TIE_BREAK);
+
+    const { rows, totalRecords, totals } = await repository.getRackTransactionReport(filters, { offset, pageSize, orderBy });
+    return {
+        data: rows.map(toRackTransactionDto),
+        pagination: buildPagination(page, pageSize, totalRecords),
+        totals: toTotals(totals, { StoredQty: 'storedQty', PickedQty: 'pickedQty', TransactionCount: 'transactionCount' })
+    };
+}
+
+async function getRackTransactionReportExportAsync(query) {
+    const filters = toRackTransactionFilters(query);
+    const orderBy = withTieBreak(resolveSort(query, RACKTRANSACTION_SORT_COLUMNS, RACKTRANSACTION_DEFAULT_ORDER), RACKTRANSACTION_TIE_BREAK);
+    const rows = await repository.getRackTransactionReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
+    return { rows, columns: RACKTRANSACTION_EXPORT_COLUMNS };
+}
+
 module.exports = {
     ReportError,
+    getRackInventoryReportAsync,
+    getRackInventoryReportExportAsync,
+    getRackTransactionReportAsync,
+    getRackTransactionReportExportAsync,
     getPreBinningReportAsync,
     getPreBinningReportExportAsync,
     getPalletMappingReportAsync,
