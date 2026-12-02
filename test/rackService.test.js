@@ -42,6 +42,43 @@ describe('parseItemScan', () => {
         });
     });
 
+    test('drops the unit of measure from the QR quantity in ATTM OTC', () => {
+        expect(service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|8.5 MTR', 'ATTM OTC')).toMatchObject({
+            itemCode: 'MAX44WHFAB', itemType: 'ST', grnNo: '25265', itemGroup: 'SHIRTINGS',
+            uniqueNumber: '11', qty: 8.5, tagged: true
+        });
+        expect(service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|8 MTR', 'ATTM OTC')).toMatchObject({ qty: 8 });
+        expect(service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|12|10MTR', ' attm  otc ')).toMatchObject({ qty: 10 });
+    });
+
+    test('ATTM OTC still accepts the old format (plain number)', () => {
+        expect(service.parseItemScan('VLRDCF3841004|ST|498|SHIRT|1|1', 'ATTM OTC')).toMatchObject({ qty: 1 });
+    });
+
+    test('rejects a quantity with a unit in any other warehouse', () => {
+        expect(() => service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|8.5 MTR', 'WH1')).toThrow(expect.objectContaining({ code: 'QR_FORMAT_NOT_ALLOWED' }));
+        expect(() => service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|8.5 MTR', 'ATTM')).toThrow(expect.objectContaining({ code: 'QR_FORMAT_NOT_ALLOWED' }));
+        expect(() => service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|8.5 MTR')).toThrow(expect.objectContaining({ code: 'QR_FORMAT_NOT_ALLOWED' }));
+    });
+
+    test('other warehouses accept the old format', () => {
+        expect(service.parseItemScan(TAG_QR, 'WH1')).toMatchObject({ qty: 2, tagged: true });
+    });
+
+    test('rejects a quantity that is only a unit', () => {
+        expect(() => service.parseItemScan('MAX44WHFAB|ST|25265|SHIRTINGS|11|MTR', 'ATTM OTC')).toThrow(expect.objectContaining({ code: 'INVALID_ITEM_QR' }));
+    });
+
+    test('scan item in a non-ATTM/OTC warehouse rejects a unit label', async () => {
+        await expect(service.scanItemAsync({ mode: 'STORE', whsCode: 'WH1', rackCode: 'WH1-A-005', itemQr: 'ITM-1|T1|GRN1|GRP|0001|2 MTR' }))
+            .rejects.toMatchObject({ code: 'QR_FORMAT_NOT_ALLOWED' });
+    });
+
+    test('save in a non-ATTM/OTC warehouse rejects a unit label', async () => {
+        await expect(service.saveAsync({ mode: 'STORE', whsCode: 'WH1', rackCode: 'WH1-A-005', items: [{ itemQr: 'ITM-1|T1|GRN1|GRP|0001|2 MTR' }] }, { userName: 'u' }))
+            .rejects.toMatchObject({ code: 'QR_FORMAT_NOT_ALLOWED' });
+    });
+
     test('treats a bare item code as untagged with no quantity', () => {
         expect(service.parseItemScan('  ITM-1 ')).toMatchObject({ itemCode: 'ITM-1', tagged: false, qty: null });
     });

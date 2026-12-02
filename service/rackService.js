@@ -94,10 +94,45 @@ function tagLabel(line) {
 }
 
 /**
- * Item QR -> line. Pre-Binning label (ITEMCODE|TYPE|GRN NO|ITEMGROUP|UNIQUE NUMBER|QTY) is a "tagged"
- * piece with a fixed qty; a bare ItemCode (no '|') is untagged and its qty comes from the operator.
+ * Only these warehouses use labels whose QTY carries a unit of measure ("8.5 MTR").
+ * Codes are compared upper-cased with spaces collapsed, so "ATTM OTC" / "attm  otc" both match.
  */
-function parseItemScan(rawQr) {
+const UNIT_QTY_WAREHOUSES = ['ATTM OTC'];
+
+function normalizeWhs(code) {
+    return readString(code).replace(/\s+/g, ' ').toUpperCase();
+}
+
+/**
+ * The QTY field of an ATTM OTC label carries a unit of measure, e.g. "8.5 MTR".
+ * Only the number is kept and saved: "8.5 MTR" -> "8.5". Every other warehouse must use the old
+ * format (plain number), so a unit there is rejected. Anything that is not <number><unit> is left
+ * as-is and is rejected later as an invalid quantity.
+ */
+function stripQtyUnit(rawQr, whsCode) {
+    const parts = rawQr.split('|');
+    if (parts.length !== 6) {
+        return rawQr;
+    }
+    const match = parts[5].trim().match(/^(\d+(?:\.\d+)?)\s*[A-Za-z]+\.?$/);
+    if (!match) {
+        return rawQr;
+    }
+    const whs = normalizeWhs(whsCode);
+    if (!UNIT_QTY_WAREHOUSES.includes(whs)) {
+        throw new RackError('QR_FORMAT_NOT_ALLOWED',
+            `Invalid item QR for warehouse ${whs || '-'}: quantity "${parts[5].trim()}" with a unit (e.g. MTR) is allowed only in ${UNIT_QTY_WAREHOUSES.join(', ')} warehouse. Use the old label format (quantity as a number only).`);
+    }
+    parts[5] = match[1];
+    return parts.join('|');
+}
+
+/**
+ * Item QR -> line. Pre-Binning label (ITEMCODE|TYPE|GRN NO|ITEMGROUP|UNIQUE NUMBER|QTY) is a "tagged"
+ * piece with a fixed qty; in ATTM / OTC the QTY may include a unit ("8.5 MTR"), which is dropped.
+ * A bare ItemCode (no '|') is untagged and its qty comes from the operator.
+ */
+function parseItemScan(rawQr, whsCode) {
     const value = readString(rawQr);
     if (isBlank(value)) {
         throw new RackError('MISSING_FIELDS', 'Item QR code is required.');
@@ -106,7 +141,7 @@ function parseItemScan(rawQr) {
         return { itemCode: value, itemType: null, grnNo: null, itemGroup: null, uniqueNumber: null, qty: null, tagged: false };
     }
     try {
-        const parsed = parseItemQr(value);
+        const parsed = parseItemQr(stripQtyUnit(value, whsCode));
         return {
             itemCode: parsed.itemCode,
             itemType: parsed.type,
@@ -240,7 +275,7 @@ async function scanRackAsync(body) {
  */
 async function scanItemAsync(body) {
     const mode = readMode(body && body.mode);
-    const scan = parseItemScan(body && body.itemQr);
+    const scan = parseItemScan(body && body.itemQr, readWarehouse(body));
     const scannedQty = isBlank(body && body.scannedQty) ? 0 : Number(body.scannedQty);
     if (!Number.isFinite(scannedQty) || scannedQty < 0) {
         throw new RackError('INVALID_REQUEST', 'scannedQty must be 0 or more.');
@@ -292,7 +327,7 @@ async function scanItemAsync(body) {
  * ============================================================================================== */
 
 /** Each line is { itemQr } (tagged label: qty taken from the QR, never from the client) or { itemCode, qty } (untagged). */
-function parseSaveLines(rawItems) {
+function parseSaveLines(rawItems, whsCode) {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
         throw new RackError('MISSING_FIELDS', 'Scan at least one item before saving.');
     }
@@ -304,7 +339,7 @@ function parseSaveLines(rawItems) {
     return rawItems.map((raw, index) => {
         let line;
         if (raw && !isBlank(raw.itemQr) && String(raw.itemQr).includes('|')) {
-            line = parseItemScan(raw.itemQr);
+            line = parseItemScan(raw.itemQr, whsCode);
             const key = tagKey(line);
             if (seenTags.has(key)) {
                 throw new RackError('DUPLICATE_SCAN', `Item ${tagLabel(line)} is scanned more than once.`);
@@ -324,14 +359,14 @@ function parseSaveLines(rawItems) {
 
 function parseSaveRequest(body) {
     const mode = readMode(body && body.mode);
-    readWarehouse(body);
+    const whsCode = readWarehouse(body);
     readRackCode(body);
     const clientRequestId = readString(body && body.clientRequestId) || null;
     if (clientRequestId && clientRequestId.length > 100) {
         throw new RackError('INVALID_REQUEST', 'clientRequestId must be at most 100 characters.');
     }
     const deviceId = readString(body && body.deviceId).slice(0, 100) || null;
-    const lines = parseSaveLines(body && body.items);
+    const lines = parseSaveLines(body && body.items, whsCode);
     return { mode, clientRequestId, deviceId, lines };
 }
 
