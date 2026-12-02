@@ -59,6 +59,28 @@ function toTotals(totals, keyMap) {
     return result;
 }
 
+/**
+ * Report timestamps are written with GETDATE() (server local time, e.g. IST) into DATETIME columns, but the
+ * mssql driver reads DATETIME as if it were UTC. Sending those Date objects on as-is made the screen
+ * (new Date(...).toLocaleString()) and the CSV/Excel/PDF export shift the time (+05:30 in IST) and sometimes the
+ * date, so reports no longer matched the database. The UTC parts of the Date are exactly the stored wall-clock
+ * value, so format them back into the same "YYYY-MM-DD HH:mm:ss" text the database shows.
+ */
+function toDbDateTime(value) {
+    if (!(value instanceof Date) || isNaN(value.getTime())) return value;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())} `
+        + `${pad(value.getUTCHours())}:${pad(value.getUTCMinutes())}:${pad(value.getUTCSeconds())}`;
+}
+
+/** Converts every Date column of a raw SQL row (see toDbDateTime) — used for both the JSON page and the export. */
+function normalizeDates(row) {
+    if (!row) return row;
+    const result = {};
+    Object.keys(row).forEach((key) => { result[key] = toDbDateTime(row[key]); });
+    return result;
+}
+
 function buildItemMaster(row) {
     if (!row.MasterItemCode) return null;
     return {
@@ -78,17 +100,18 @@ function buildItemMaster(row) {
 // ---------------------------------------------------------------------------
 const PREBINNING_SORT_COLUMNS = {
     grnNo: 'GRNNo', whsCode: 'WhsCode', itemCode: 'ItemCode', itemName: 'ItemName', itemGroup: 'ItemGroup', binId: 'BinID',
-    binnedQty: 'BinnedQty', requestedQty: 'RequestedQty', binningStatus: 'BinningStatus', itemStatus: 'ItemStatus',
-    createdDate: 'CreatedDate'
+    binnedQty: 'BinnedQty', requestedQty: 'RequestedQty', binningStatus: 'BinningStatus', status: 'BinningStatus',
+    createdBy: 'CreatedBy', createdDate: 'CreatedDate'
 };
 const PREBINNING_DEFAULT_ORDER = 'CreatedDate DESC';
 const PREBINNING_EXPORT_COLUMNS = [
     { header: 'GRN No', data: 'GRNNo' }, { header: 'GRN Type', data: 'GRNType' }, { header: 'Doc No', data: 'DocNo' },
     { header: 'Bin ID', data: 'BinID' }, { header: 'Item Code', data: 'ItemCode' }, { header: 'Item Name', data: 'ItemName' },
     { header: 'Item Group', data: 'ItemGroup' }, { header: 'Binned Qty', data: 'BinnedQty' }, { header: 'Requested Qty', data: 'RequestedQty' },
-    { header: 'Binning Status', data: 'BinningStatus' }, { header: 'Item Status', data: 'ItemStatus' }, { header: 'GRN Status', data: 'GRNStatus' },
+    { header: 'Scanned Units', data: 'ScannedUnits' }, { header: 'Box Status', data: 'BinningStatus' }, { header: 'GRN Status', data: 'GRNStatus' },
     { header: 'Remarks', data: 'GRNRemarks' }, { header: 'Party Name', data: 'PartyName' }, { header: 'Warehouse', data: 'WhsCode' },
-    { header: 'Created By', data: 'CreatedBy' }, { header: 'Created Date', data: 'CreatedDate' },
+    { header: 'Completed By', data: 'CreatedBy' }, { header: 'Completed Date', data: 'CreatedDate' },
+    { header: 'Box Created By', data: 'BoxCreatedBy' }, { header: 'Box Created At', data: 'BoxCreatedAt' },
     { header: 'Master Item Name', data: 'MasterItemName' }, { header: 'Master Item Group', data: 'MasterItemGroup' },
     { header: 'Category', data: 'Category' }, { header: 'Description', data: 'Description' }, { header: 'Color', data: 'Color' },
     { header: 'Size', data: 'Size' }, { header: 'Style', data: 'Style' }, { header: 'Bin Capacity', data: 'BinCapacity' }
@@ -110,7 +133,7 @@ function toPreBinningFilters(query) {
 
 function toPreBinningDto(row) {
     return {
-        binCompleteId: row.BinCompleteId,
+        preBinBoxId: row.PreBinBoxID,
         grnNo: row.GRNNo,
         grnType: row.GRNType,
         docNo: row.DocNo,
@@ -120,16 +143,17 @@ function toPreBinningDto(row) {
         itemGroup: row.ItemGroup,
         binnedQty: row.BinnedQty !== null ? Number(row.BinnedQty) : null,
         requestedQty: row.RequestedQty !== null && row.RequestedQty !== undefined ? Number(row.RequestedQty) : null,
+        scannedUnits: toNumberOrNull(row.ScannedUnits),
         binningStatus: row.BinningStatus,
-        itemStatus: row.ItemStatus,
         grnStatus: row.GRNStatus || null,
         grnRemarks: row.GRNRemarks || null,
         partyName: row.PartyName || null,
         whsCode: row.WhsCode || null,
+        // createdBy/createdDate = who/when the box was completed (box creator/time while still IN_PROGRESS).
         createdBy: row.CreatedBy,
         createdDate: row.CreatedDate,
-        updatedBy: row.UpdatedBy || null,
-        updatedDate: row.UpdatedDate || null,
+        boxCreatedBy: row.BoxCreatedBy || null,
+        boxCreatedAt: row.BoxCreatedAt || null,
         itemMaster: buildItemMaster(row)
     };
 }
@@ -141,7 +165,7 @@ async function getPreBinningReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getPreBinningReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toPreBinningDto),
+        data: rows.map(normalizeDates).map(toPreBinningDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { BinnedQty: 'binnedQty', RequestedQty: 'requestedQty' })
     };
@@ -151,7 +175,7 @@ async function getPreBinningReportExportAsync(query) {
     const filters = toPreBinningFilters(query);
     const orderBy = resolveSort(query, PREBINNING_SORT_COLUMNS, PREBINNING_DEFAULT_ORDER);
     const rows = await repository.getPreBinningReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: PREBINNING_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: PREBINNING_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -216,7 +240,7 @@ async function getPalletMappingReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getPalletMappingReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toPalletMappingDto),
+        data: rows.map(normalizeDates).map(toPalletMappingDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { ItemQty: 'itemQty' })
     };
@@ -226,7 +250,7 @@ async function getPalletMappingReportExportAsync(query) {
     const filters = toPalletMappingFilters(query);
     const orderBy = resolveSort(query, PALLETMAPPING_SORT_COLUMNS, PALLETMAPPING_DEFAULT_ORDER);
     const rows = await repository.getPalletMappingReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: PALLETMAPPING_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: PALLETMAPPING_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -285,14 +309,14 @@ async function getLocationMappingReportAsync(query) {
     const orderBy = resolveSort(query, LOCATIONMAPPING_SORT_COLUMNS, LOCATIONMAPPING_DEFAULT_ORDER);
 
     const { rows, totalRecords } = await repository.getLocationMappingReport(filters, { offset, pageSize, orderBy });
-    return { data: rows.map(toLocationMappingDto), pagination: buildPagination(page, pageSize, totalRecords) };
+    return { data: rows.map(normalizeDates).map(toLocationMappingDto), pagination: buildPagination(page, pageSize, totalRecords) };
 }
 
 async function getLocationMappingReportExportAsync(query) {
     const filters = toLocationMappingFilters(query);
     const orderBy = resolveSort(query, LOCATIONMAPPING_SORT_COLUMNS, LOCATIONMAPPING_DEFAULT_ORDER);
     const rows = await repository.getLocationMappingReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: LOCATIONMAPPING_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: LOCATIONMAPPING_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +383,7 @@ async function getInventoryDetailsReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getInventoryDetailsReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toInventoryDetailsDto),
+        data: rows.map(normalizeDates).map(toInventoryDetailsDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { Quantity: 'quantity', AllocatedQty: 'allocatedQty' })
     };
@@ -369,7 +393,7 @@ async function getInventoryDetailsReportExportAsync(query) {
     const filters = toInventoryDetailsFilters(query);
     const orderBy = resolveSort(query, INVENTORY_SORT_COLUMNS, INVENTORY_DEFAULT_ORDER);
     const rows = await repository.getInventoryDetailsReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: INVENTORY_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: INVENTORY_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +471,7 @@ async function getWarehouseStockReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getWarehouseStockReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toWarehouseStockDto),
+        data: rows.map(normalizeDates).map(toWarehouseStockDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, STOCK_SUMMARY_TOTALS_KEYS)
     };
@@ -457,7 +481,7 @@ async function getWarehouseStockReportExportAsync(query) {
     const filters = toWarehouseStockFilters(query);
     const orderBy = resolveSort(query, WAREHOUSESTOCK_SORT_COLUMNS, WAREHOUSESTOCK_DEFAULT_ORDER);
     const rows = await repository.getWarehouseStockReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: WAREHOUSESTOCK_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: WAREHOUSESTOCK_EXPORT_COLUMNS };
 }
 
 const WAREHOUSESTOCKDETAILS_SORT_COLUMNS = {
@@ -510,7 +534,7 @@ async function getWarehouseStockDetailsReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getWarehouseStockDetailsReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toWarehouseStockDetailsDto),
+        data: rows.map(normalizeDates).map(toWarehouseStockDetailsDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, STOCK_TOTALS_KEYS)
     };
@@ -520,7 +544,7 @@ async function getWarehouseStockDetailsReportExportAsync(query) {
     const filters = toWarehouseStockDetailsFilters(query);
     const orderBy = resolveSort(query, WAREHOUSESTOCKDETAILS_SORT_COLUMNS, WAREHOUSESTOCKDETAILS_DEFAULT_ORDER);
     const rows = await repository.getWarehouseStockDetailsReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: WAREHOUSESTOCKDETAILS_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: WAREHOUSESTOCKDETAILS_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +606,7 @@ async function getPickingHistoryReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getPickingHistoryReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toPickingHistoryDto),
+        data: rows.map(normalizeDates).map(toPickingHistoryDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { PickedQty: 'pickedQty' })
     };
@@ -592,7 +616,7 @@ async function getPickingHistoryReportExportAsync(query) {
     const filters = toPickingHistoryFilters(query);
     const orderBy = resolveSort(query, PICKINGHISTORY_SORT_COLUMNS, PICKINGHISTORY_DEFAULT_ORDER);
     const rows = await repository.getPickingHistoryReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: PICKINGHISTORY_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: PICKINGHISTORY_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +685,7 @@ async function getRackInventoryReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getRackInventoryReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toRackInventoryDto),
+        data: rows.map(normalizeDates).map(toRackInventoryDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { Quantity: 'quantity', LabelledPieces: 'labelledPieces', RackCount: 'rackCount', ItemCount: 'itemCount' })
     };
@@ -671,7 +695,7 @@ async function getRackInventoryReportExportAsync(query) {
     const filters = toRackInventoryFilters(query);
     const orderBy = withTieBreak(resolveSort(query, RACKINVENTORY_SORT_COLUMNS, RACKINVENTORY_DEFAULT_ORDER), RACKINVENTORY_TIE_BREAK);
     const rows = await repository.getRackInventoryReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: RACKINVENTORY_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: RACKINVENTORY_EXPORT_COLUMNS };
 }
 
 // ---------------------------------------------------------------------------
@@ -752,7 +776,7 @@ async function getRackTransactionReportAsync(query) {
 
     const { rows, totalRecords, totals } = await repository.getRackTransactionReport(filters, { offset, pageSize, orderBy });
     return {
-        data: rows.map(toRackTransactionDto),
+        data: rows.map(normalizeDates).map(toRackTransactionDto),
         pagination: buildPagination(page, pageSize, totalRecords),
         totals: toTotals(totals, { StoredQty: 'storedQty', PickedQty: 'pickedQty', TransactionCount: 'transactionCount' })
     };
@@ -762,7 +786,7 @@ async function getRackTransactionReportExportAsync(query) {
     const filters = toRackTransactionFilters(query);
     const orderBy = withTieBreak(resolveSort(query, RACKTRANSACTION_SORT_COLUMNS, RACKTRANSACTION_DEFAULT_ORDER), RACKTRANSACTION_TIE_BREAK);
     const rows = await repository.getRackTransactionReportForExport(filters, { orderBy, maxRows: MAX_EXPORT_ROWS });
-    return { rows, columns: RACKTRANSACTION_EXPORT_COLUMNS };
+    return { rows: rows.map(normalizeDates), columns: RACKTRANSACTION_EXPORT_COLUMNS };
 }
 
 module.exports = {

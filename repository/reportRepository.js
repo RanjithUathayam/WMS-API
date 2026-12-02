@@ -55,58 +55,88 @@ async function runFullQuery({ selectColumns, fromJoin, whereSql, groupBy, orderB
 }
 
 // ---------------------------------------------------------------------------
-// Pre-Binning Report — T_BIN_COMPLETE (one row per bin completion) left-joined
-// to ERP_Pre_Binning (requested qty/GRN status/remarks) and Master_Part.
+// Pre-Binning Report — read straight from the pre-binning source tables:
+// T_PREBIN_ITEM (scanned units) pre-aggregated to one line per (box, GRN, item), joined to
+// T_PREBIN_BOX (warehouse / status / completion) and, for metadata only, ERP_Pre_Binning + Master_Part.
+// It used to read T_BIN_COMPLETE, but that copy is missing rows for >1,100 completed boxes (and has
+// wrong qty on a few), so the report totals did not match SUM(T_PREBIN_ITEM.Qty). IN_PROGRESS boxes are
+// included too (Status filter separates them), so with no filters the total equals SUM(T_PREBIN_ITEM.Qty).
+// ERP_Pre_Binning is OUTER APPLY TOP 1 so a duplicate ERP line can never multiply a pre-bin line.
+// Master_Part is joined on a VARCHAR copy of ItemCode (see the Pallet Mapping note below on why).
 // ---------------------------------------------------------------------------
+const PREBINNING_ITEM_SOURCE = `(
+    SELECT PreBinBoxID, GRNNo, ItemCode, CAST(ItemCode AS VARCHAR(500)) AS ItemCodeV,
+           MAX(ItemGroup) AS ItemGroup, MAX(Type) AS GRNType, SUM(Qty) AS Qty, COUNT(*) AS ScannedUnits
+    FROM T_PREBIN_ITEM WITH (NOLOCK)
+    GROUP BY PreBinBoxID, GRNNo, ItemCode
+) pi`;
+const PREBINNING_DATE = 'ISNULL(pb.CompletedAt, pb.CreatedAt)';
+
+/** Stable tie-break so OFFSET paging never repeats/skips lines that share the sort value. */
+function withPreBinningTieBreak(orderBy) {
+    // Skip any tie-break column already in the ORDER BY (SQL Server rejects a column listed twice).
+    const used = orderBy.split(',').map((part) => part.trim().split(/\s+/)[0].toLowerCase());
+    const extra = ['PreBinBoxID DESC', 'GRNNo ASC', 'ItemCode ASC']
+        .filter((col) => !used.includes(col.split(' ')[0].toLowerCase()));
+    return extra.length ? `${orderBy}, ${extra.join(', ')}` : orderBy;
+}
+
 function buildPreBinningQuery(filters) {
     const conditions = [];
     const replacements = {};
 
-    if (filters.grnNo) { conditions.push('bc.GRNNo LIKE :grnNo'); replacements.grnNo = `%${filters.grnNo}%`; }
-    if (filters.whsCode) { conditions.push('bc.WhsCode = :whsCode'); replacements.whsCode = filters.whsCode; }
-    if (filters.itemCode) { conditions.push('bc.ItemCode LIKE :itemCode'); replacements.itemCode = `%${filters.itemCode}%`; }
-    if (filters.itemName) { conditions.push('bc.ItemName LIKE :itemName'); replacements.itemName = `%${filters.itemName}%`; }
-    if (filters.binId) { conditions.push('bc.BinID LIKE :binId'); replacements.binId = `%${filters.binId}%`; }
-    if (filters.status) { conditions.push('bc.BinningStatus = :status'); replacements.status = filters.status; }
-    if (filters.fromDate) { conditions.push('CAST(bc.CreatedDate AS DATE) >= :fromDate'); replacements.fromDate = filters.fromDate; }
-    if (filters.toDate) { conditions.push('CAST(bc.CreatedDate AS DATE) <= :toDate'); replacements.toDate = filters.toDate; }
+    if (filters.grnNo) { conditions.push('pi.GRNNo LIKE :grnNo'); replacements.grnNo = `%${filters.grnNo}%`; }
+    if (filters.whsCode) { conditions.push('pb.WarehouseCode = :whsCode'); replacements.whsCode = filters.whsCode; }
+    if (filters.itemCode) { conditions.push('pi.ItemCode LIKE :itemCode'); replacements.itemCode = `%${filters.itemCode}%`; }
+    if (filters.itemName) { conditions.push('mp.ItemName LIKE :itemName'); replacements.itemName = `%${filters.itemName}%`; }
+    if (filters.binId) { conditions.push('pb.BoxNumber LIKE :binId'); replacements.binId = `%${filters.binId}%`; }
+    // Box status: COMPLETED | IN_PROGRESS. Legacy "Completed" still matches (case-insensitive collation).
+    if (filters.status) { conditions.push('pb.Status = :status'); replacements.status = filters.status; }
+    if (filters.fromDate) { conditions.push(`CAST(${PREBINNING_DATE} AS DATE) >= :fromDate`); replacements.fromDate = filters.fromDate; }
+    if (filters.toDate) { conditions.push(`CAST(${PREBINNING_DATE} AS DATE) <= :toDate`); replacements.toDate = filters.toDate; }
     if (filters.search) {
-        conditions.push(`(bc.GRNNo LIKE :search OR bc.WhsCode LIKE :search OR bc.GRNType LIKE :search OR bc.DocNo LIKE :search
-            OR bc.BinID LIKE :search OR bc.ItemCode LIKE :search OR bc.ItemName LIKE :search OR bc.ItemGroup LIKE :search
-            OR bc.BinningStatus LIKE :search OR bc.ItemStatus LIKE :search OR bc.CreatedBy LIKE :search OR pb.PartyName LIKE :search
+        conditions.push(`(pi.GRNNo LIKE :search OR pb.WarehouseCode LIKE :search OR pi.GRNType LIKE :search OR erp.DocNo LIKE :search
+            OR pb.BoxNumber LIKE :search OR pi.ItemCode LIKE :search OR pi.ItemGroup LIKE :search OR pb.Status LIKE :search
+            OR pb.CreatedBy LIKE :search OR pb.CompletedBy LIKE :search OR erp.PartyName LIKE :search
             OR ${MASTER_PART_SEARCH})`);
         replacements.search = `%${filters.search}%`;
     }
 
     return {
         selectColumns: `
-            bc.id AS BinCompleteId, bc.GRNNo AS GRNNo, bc.GRNType AS GRNType, bc.DocNo AS DocNo, bc.BinID AS BinID,
-            bc.ItemCode AS ItemCode, bc.ItemName AS ItemName, bc.ItemGroup AS ItemGroup, bc.Quantity AS BinnedQty,
-            bc.BinningStatus AS BinningStatus, bc.ItemStatus AS ItemStatus, bc.WhsCode AS WhsCode,
-            bc.CreatedDate AS CreatedDate, bc.CreatedBy AS CreatedBy, bc.UpdatedDate AS UpdatedDate, bc.UpdatedBy AS UpdatedBy,
-            pb.Quantity AS RequestedQty, pb.GRNStatus AS GRNStatus, pb.GRNRemarks AS GRNRemarks, pb.PartyName AS PartyName,
+            pb.PreBinBoxID AS PreBinBoxID, pi.GRNNo AS GRNNo, pi.GRNType AS GRNType, erp.DocNo AS DocNo, pb.BoxNumber AS BinID,
+            pi.ItemCode AS ItemCode, ISNULL(mp.ItemName, pi.ItemCode) AS ItemName, pi.ItemGroup AS ItemGroup,
+            pi.Qty AS BinnedQty, pi.ScannedUnits AS ScannedUnits, pb.Status AS BinningStatus, pb.WarehouseCode AS WhsCode,
+            ${PREBINNING_DATE} AS CreatedDate, ISNULL(pb.CompletedBy, pb.CreatedBy) AS CreatedBy,
+            pb.CreatedBy AS BoxCreatedBy, pb.CreatedAt AS BoxCreatedAt, pb.CompletedBy AS CompletedBy, pb.CompletedAt AS CompletedAt,
+            erp.Quantity AS RequestedQty, erp.GRNStatus AS GRNStatus, erp.GRNRemarks AS GRNRemarks, erp.PartyName AS PartyName,
             ${MASTER_PART_SELECT}
         `,
         fromJoin: `
-            T_BIN_COMPLETE bc WITH (NOLOCK)
-            LEFT JOIN ERP_Pre_Binning pb WITH (NOLOCK) ON pb.GRNNo = bc.GRNNo AND pb.ItemCode = bc.ItemCode
-            ${MASTER_PART_JOIN.replace('%ALIAS%', 'bc')}
+            ${PREBINNING_ITEM_SOURCE}
+            INNER JOIN T_PREBIN_BOX pb WITH (NOLOCK) ON pb.PreBinBoxID = pi.PreBinBoxID
+            OUTER APPLY (
+                SELECT TOP 1 e.Quantity, e.GRNStatus, e.GRNRemarks, e.PartyName, e.DocNo
+                FROM ERP_Pre_Binning e WITH (NOLOCK)
+                WHERE e.GRNNo = pi.GRNNo AND e.ItemCode = pi.ItemCode AND (e.isDelete = 0 OR e.isDelete IS NULL)
+            ) erp
+            LEFT JOIN Master_Part mp WITH (NOLOCK) ON mp.ItemCode = pi.ItemCodeV AND (mp.isDelete = 0 OR mp.isDelete IS NULL)
         `,
         whereSql: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
         groupBy: null,
-        sumSelect: 'SUM(bc.Quantity) AS BinnedQty, SUM(pb.Quantity) AS RequestedQty',
+        sumSelect: 'SUM(pi.Qty) AS BinnedQty, SUM(erp.Quantity) AS RequestedQty',
         replacements
     };
 }
 
 async function getPreBinningReport(filters, { offset, pageSize, orderBy }) {
     const q = buildPreBinningQuery(filters);
-    return runPagedQuery({ ...q, orderBy, offset, pageSize });
+    return runPagedQuery({ ...q, orderBy: withPreBinningTieBreak(orderBy), offset, pageSize });
 }
 
 async function getPreBinningReportForExport(filters, { orderBy, maxRows }) {
     const q = buildPreBinningQuery(filters);
-    return runFullQuery({ ...q, orderBy, maxRows });
+    return runFullQuery({ ...q, orderBy: withPreBinningTieBreak(orderBy), maxRows });
 }
 
 // ---------------------------------------------------------------------------
