@@ -160,6 +160,169 @@ async function getBoxesByMappingId(palletMappingId) {
     });
 }
 
+/** One mapped box, locked for mutation (delete / change pallet) — joined to its pallet mapping for status. */
+async function lockMappingBoxByBoxNumber(transaction, boxNumber) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 pmb.PalletMappingBoxID, pmb.PalletMappingID, pmb.PalletID, pmb.BoxNumber, pmb.WarehouseCode,
+               pmb.ItemGroup, pmb.BoxTotalQty, pmb.MappedBy, pmb.MappedAt,
+               pm.Status AS PalletStatus, pm.PickingStatus, pm.TotalBoxCount
+        FROM T_PALLET_MAPPING_BOX pmb WITH (UPDLOCK, ROWLOCK, HOLDLOCK)
+        INNER JOIN T_PALLET_MAPPING pm ON pm.PalletMappingID = pmb.PalletMappingID
+        WHERE pmb.BoxNumber = :boxNumber
+    `, {
+        replacements: { boxNumber },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
+}
+
+/** Locks a pallet mapping row by its id (used to serialize box-count changes on the source pallet). */
+async function lockMappingById(transaction, palletMappingId) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 PalletMappingID, PalletID, TotalBoxCount, Status, PickingStatus, CreatedBy, CreatedAt, CompletedBy, CompletedAt
+        FROM T_PALLET_MAPPING WITH (UPDLOCK, ROWLOCK, HOLDLOCK)
+        WHERE PalletMappingID = :palletMappingId
+    `, {
+        replacements: { palletMappingId },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
+}
+
+/**
+ * Whether any stock movement has already happened against this box on this pallet: a picking history row,
+ * a pick-list transaction, or inventory that is allocated / partly consumed. Such a box can no longer be
+ * removed or moved, because its inventory rows are referenced by (or diverge from) those records.
+ */
+async function getBoxStockActivity(transaction, palletMappingId, boxNumber) {
+    const rows = await sequelize.query(`
+        SELECT
+            (SELECT COUNT(1) FROM T_PICKING_HISTORY WITH (NOLOCK)
+              WHERE PalletMappingID = :palletMappingId AND BoxNumber = :boxNumber) AS PickingCount,
+            (SELECT COUNT(1) FROM T_PICK_TRANSACTION WITH (NOLOCK)
+              WHERE PalletMappingID = :palletMappingId AND BoxNumber = :boxNumber) AS PickTransactionCount,
+            (SELECT COUNT(1) FROM T_INVENTORY WITH (UPDLOCK, HOLDLOCK)
+              WHERE PalletMappingID = :palletMappingId AND BoxNumber = :boxNumber
+                AND (AllocatedQty > 0 OR Status <> 'AVAILABLE')) AS BlockedInventoryCount
+    `, {
+        replacements: { palletMappingId, boxNumber },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    const r = rows[0] || {};
+    return {
+        pickingCount: Number(r.PickingCount) || 0,
+        pickTransactionCount: Number(r.PickTransactionCount) || 0,
+        blockedInventoryCount: Number(r.BlockedInventoryCount) || 0
+    };
+}
+
+/** The location a pallet currently sits on (its ACTIVE location mapping), or null when it hasn't been put away yet. */
+async function findActiveLocationForMapping(transaction, palletMappingId) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 l.LocationID, l.LocationCode, l.WarehouseCode, l.RowCode
+        FROM T_LOCATION_MAPPING lm WITH (NOLOCK)
+        INNER JOIN T_LOCATION l WITH (NOLOCK) ON l.LocationID = lm.LocationID
+        WHERE lm.PalletMappingID = :palletMappingId AND lm.Status = 'ACTIVE'
+        ORDER BY lm.LocationMappingID DESC
+    `, {
+        replacements: { palletMappingId },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
+}
+
+/** Unlocked read of a pallet mapping by its id. */
+async function findMappingById(palletMappingId) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 PalletMappingID, PalletID, TotalBoxCount, Status, PickingStatus, CreatedBy, CreatedAt, CompletedBy, CompletedAt
+        FROM T_PALLET_MAPPING WITH (NOLOCK)
+        WHERE PalletMappingID = :palletMappingId
+    `, {
+        replacements: { palletMappingId },
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
+}
+
+/** Distinct warehouses of the boxes already on a pallet (a pallet should never mix warehouses). */
+async function getWarehousesForMapping(transaction, palletMappingId) {
+    const rows = await sequelize.query(`
+        SELECT DISTINCT WarehouseCode
+        FROM T_PALLET_MAPPING_BOX WITH (NOLOCK)
+        WHERE PalletMappingID = :palletMappingId AND WarehouseCode IS NOT NULL
+    `, {
+        replacements: { palletMappingId },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows.map(r => r.WarehouseCode);
+}
+
+/** Item/quantity breakdown of a single box (same source and grouping as inventoryRepository.getItemBreakdownForBoxes). */
+async function getItemBreakdownForBox(transaction, boxNumber) {
+    return sequelize.query(`
+        SELECT pb.BoxNumber, pi.ItemCode, MAX(pi.ItemGroup) AS ItemGroup, SUM(pi.Qty) AS Quantity
+        FROM T_PREBIN_BOX pb WITH (NOLOCK)
+        INNER JOIN T_PREBIN_ITEM pi WITH (NOLOCK) ON pi.PreBinBoxID = pb.PreBinBoxID
+        WHERE pb.BoxNumber = :boxNumber
+        GROUP BY pb.BoxNumber, pi.ItemCode
+    `, {
+        replacements: { boxNumber },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+}
+
+/** Removes the box's inventory rows under one pallet mapping. */
+async function deleteInventoryForBox(transaction, palletMappingId, boxNumber) {
+    await sequelize.query(`
+        DELETE FROM T_INVENTORY WHERE PalletMappingID = :palletMappingId AND BoxNumber = :boxNumber
+    `, {
+        replacements: { palletMappingId, boxNumber },
+        transaction,
+        type: QueryTypes.DELETE
+    });
+}
+
+async function deleteMappingBox(transaction, palletMappingBoxId) {
+    await sequelize.query(`
+        DELETE FROM T_PALLET_MAPPING_BOX WHERE PalletMappingBoxID = :palletMappingBoxId
+    `, {
+        replacements: { palletMappingBoxId },
+        transaction,
+        type: QueryTypes.DELETE
+    });
+}
+
+async function moveMappingBox(transaction, palletMappingBoxId, { palletMappingId, palletId, mappedBy }) {
+    await sequelize.query(`
+        UPDATE T_PALLET_MAPPING_BOX
+        SET PalletMappingID = :palletMappingId, PalletID = :palletId, MappedBy = :mappedBy, MappedAt = GETDATE()
+        WHERE PalletMappingBoxID = :palletMappingBoxId
+    `, {
+        replacements: { palletMappingBoxId, palletMappingId, palletId, mappedBy },
+        transaction,
+        type: QueryTypes.UPDATE
+    });
+}
+
+/** Re-syncs TotalBoxCount from the real box rows (safer than +/-1 when boxes are removed or moved). */
+async function refreshBoxCount(transaction, palletMappingId) {
+    await sequelize.query(`
+        UPDATE T_PALLET_MAPPING
+        SET TotalBoxCount = (SELECT COUNT(1) FROM T_PALLET_MAPPING_BOX WHERE PalletMappingID = :palletMappingId)
+        WHERE PalletMappingID = :palletMappingId
+    `, {
+        replacements: { palletMappingId },
+        transaction,
+        type: QueryTypes.UPDATE
+    });
+}
+
 module.exports = {
     lockLatestMappingByPalletId,
     lockOpenMappingByPalletId,
@@ -170,5 +333,16 @@ module.exports = {
     insertMappingBox,
     incrementBoxCount,
     completeMapping,
-    getBoxesByMappingId
+    getBoxesByMappingId,
+    lockMappingBoxByBoxNumber,
+    lockMappingById,
+    findMappingById,
+    getBoxStockActivity,
+    findActiveLocationForMapping,
+    getWarehousesForMapping,
+    getItemBreakdownForBox,
+    deleteInventoryForBox,
+    deleteMappingBox,
+    moveMappingBox,
+    refreshBoxCount
 };

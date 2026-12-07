@@ -1,5 +1,7 @@
 const { sequelize } = require('../config/database');
 const repository = require('../repository/palletMappingRepository');
+const inventoryRepository = require('../repository/inventoryRepository');
+const pickingRepository = require('../repository/pickingRepository');
 
 class PalletMappingError extends Error {
     constructor(code, message) {
@@ -160,10 +162,162 @@ async function getPalletMappingAsync(palletId) {
     return toMappingDto(mapping, boxes);
 }
 
+/**
+ * Loads + locks a mapped box and refuses it if stock has already moved against it (picked, put on a
+ * pick list, allocated). Shared guard for delete and change-pallet.
+ */
+async function lockMovableBox(transaction, boxNumber) {
+    const box = await repository.lockMappingBoxByBoxNumber(transaction, boxNumber);
+    if (!box) {
+        throw new PalletMappingError('BOX_NOT_MAPPED', `Box ${boxNumber} is not mapped to any pallet.`);
+    }
+    const activity = await repository.getBoxStockActivity(transaction, box.PalletMappingID, boxNumber);
+    if (activity.pickingCount > 0 || activity.pickTransactionCount > 0 || activity.blockedInventoryCount > 0) {
+        throw new PalletMappingError('BOX_HAS_STOCK_ACTIVITY',
+            `Box ${boxNumber} on pallet ${box.PalletID} has already been picked or allocated and cannot be removed or moved.`);
+    }
+    return box;
+}
+
+/** After stock leaves a pallet that is mid-picking, roll its PickingStatus forward (it may now have nothing left to pick). */
+async function refreshPickingStatusIfStarted(transaction, mapping) {
+    if (mapping && mapping.PickingStatus === 'IN_PROGRESS') {
+        const remaining = await inventoryRepository.countAvailableInventoryForPallet(transaction, mapping.PalletMappingID);
+        await pickingRepository.updatePalletPickingStatus(transaction, mapping.PalletMappingID, remaining === 0 ? 'COMPLETED' : 'IN_PROGRESS');
+    }
+}
+
+async function loadMappingDto(palletMappingId) {
+    const mapping = await repository.findMappingById(palletMappingId);
+    if (!mapping) return null;
+    const boxes = await repository.getBoxesByMappingId(palletMappingId);
+    return toMappingDto(mapping, boxes);
+}
+
+/**
+ * Removes a box from its pallet. Its inventory rows under that pallet (if the pallet was already put
+ * away) are deleted too, and the box becomes free to be mapped again. Refused once stock moved on it.
+ */
+async function deleteBoxMappingAsync(rawRequest, user) {
+    const boxNumber = rawRequest && String(rawRequest.boxNumber || '').trim();
+    if (isBlank(boxNumber)) {
+        throw new PalletMappingError('MISSING_FIELDS', 'boxNumber is required.');
+    }
+
+    const result = await sequelize.transaction(async (transaction) => {
+        const box = await lockMovableBox(transaction, boxNumber);
+        const source = await repository.lockMappingById(transaction, box.PalletMappingID);
+
+        await repository.deleteInventoryForBox(transaction, box.PalletMappingID, boxNumber);
+        await repository.deleteMappingBox(transaction, box.PalletMappingBoxID);
+        await repository.refreshBoxCount(transaction, box.PalletMappingID);
+        await refreshPickingStatusIfStarted(transaction, source);
+
+        return { box, palletMappingId: box.PalletMappingID };
+    });
+
+    return {
+        boxNumber,
+        removedFromPalletId: result.box.PalletID,
+        deletedBy: user && user.UserName,
+        pallet: await loadMappingDto(result.palletMappingId)
+    };
+}
+
+/**
+ * Moves a box from its current pallet to another pallet. The target pallet is resumed if it exists
+ * (OPEN or COMPLETED, but not fully picked) or opened fresh if it has never been used. Inventory
+ * follows the box: removed from the old pallet's location and, if the target pallet is already put
+ * away, re-created at the target pallet's location.
+ */
+async function changeBoxPalletAsync(rawRequest, user) {
+    const boxNumber = rawRequest && String(rawRequest.boxNumber || '').trim();
+    const newPalletId = rawRequest && String(rawRequest.newPalletId || '').trim();
+    if (isBlank(boxNumber) || isBlank(newPalletId)) {
+        throw new PalletMappingError('MISSING_FIELDS', 'boxNumber and newPalletId are required.');
+    }
+    const userName = user && user.UserName;
+
+    const result = await sequelize.transaction(async (transaction) => {
+        const box = await lockMovableBox(transaction, boxNumber);
+        if (box.PalletID === newPalletId) {
+            throw new PalletMappingError('SAME_PALLET', `Box ${boxNumber} is already on pallet ${newPalletId}.`);
+        }
+
+        let target = await repository.lockLatestMappingByPalletId(transaction, newPalletId);
+        if (target && target.PickingStatus === 'COMPLETED') {
+            throw new PalletMappingError('TARGET_PALLET_CLOSED', `Pallet ${newPalletId} has been fully picked and cannot take new boxes.`);
+        }
+        if (!target) {
+            target = await repository.createOpenMapping(transaction, { palletId: newPalletId, createdBy: userName });
+        }
+
+        // A pallet never mixes warehouses: check against its boxes and against where it is stored.
+        const targetLocation = await repository.findActiveLocationForMapping(transaction, target.PalletMappingID);
+        if (box.WarehouseCode) {
+            const targetWarehouses = await repository.getWarehousesForMapping(transaction, target.PalletMappingID);
+            const otherWarehouse = targetWarehouses.find(w => w !== box.WarehouseCode);
+            if (otherWarehouse) {
+                throw new PalletMappingError('WAREHOUSE_MISMATCH',
+                    `Box ${boxNumber} belongs to warehouse ${box.WarehouseCode} but pallet ${newPalletId} holds boxes of warehouse ${otherWarehouse}.`);
+            }
+            if (targetLocation && targetLocation.WarehouseCode !== box.WarehouseCode) {
+                throw new PalletMappingError('WAREHOUSE_MISMATCH',
+                    `Box ${boxNumber} belongs to warehouse ${box.WarehouseCode} but pallet ${newPalletId} is stored at ${targetLocation.LocationCode} (${targetLocation.WarehouseCode}).`);
+            }
+        }
+
+        const source = await repository.lockMappingById(transaction, box.PalletMappingID);
+
+        await repository.deleteInventoryForBox(transaction, box.PalletMappingID, boxNumber);
+        await repository.moveMappingBox(transaction, box.PalletMappingBoxID, {
+            palletMappingId: target.PalletMappingID,
+            palletId: newPalletId,
+            mappedBy: userName
+        });
+        await repository.refreshBoxCount(transaction, box.PalletMappingID);
+        await repository.refreshBoxCount(transaction, target.PalletMappingID);
+
+        if (targetLocation) {
+            const items = await repository.getItemBreakdownForBox(transaction, boxNumber);
+            for (const item of items) {
+                await inventoryRepository.upsertInventoryRow(transaction, {
+                    warehouseCode: targetLocation.WarehouseCode,
+                    rowCode: targetLocation.RowCode,
+                    locationId: targetLocation.LocationID,
+                    locationCode: targetLocation.LocationCode,
+                    palletMappingId: target.PalletMappingID,
+                    palletId: newPalletId,
+                    boxNumber,
+                    itemCode: item.ItemCode,
+                    itemGroup: item.ItemGroup,
+                    quantity: item.Quantity,
+                    mappedBy: userName
+                });
+            }
+        }
+
+        await refreshPickingStatusIfStarted(transaction, source);
+
+        return { box, sourceMappingId: box.PalletMappingID, targetMappingId: target.PalletMappingID, targetLocation };
+    });
+
+    return {
+        boxNumber,
+        fromPalletId: result.box.PalletID,
+        toPalletId: newPalletId,
+        targetLocationCode: result.targetLocation ? result.targetLocation.LocationCode : null,
+        sourcePallet: await loadMappingDto(result.sourceMappingId),
+        targetPallet: await loadMappingDto(result.targetMappingId)
+    };
+}
+
 module.exports = {
     PalletMappingError,
     validatePalletAsync,
     addBoxAsync,
     completePalletAsync,
-    getPalletMappingAsync
+    getPalletMappingAsync,
+    deleteBoxMappingAsync,
+    changeBoxPalletAsync
 };

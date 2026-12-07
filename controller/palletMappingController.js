@@ -9,7 +9,12 @@ const ERROR_STATUS = {
     PALLET_HAS_NO_BOXES: 409,
     BOX_NOT_FOUND: 404,
     BOX_NOT_ELIGIBLE: 409,
-    BOX_ALREADY_MAPPED: 409
+    BOX_ALREADY_MAPPED: 409,
+    BOX_NOT_MAPPED: 404,
+    BOX_HAS_STOCK_ACTIVITY: 409,
+    SAME_PALLET: 409,
+    TARGET_PALLET_CLOSED: 409,
+    WAREHOUSE_MISMATCH: 409
 };
 
 function handleError(res, error) {
@@ -60,7 +65,27 @@ const getPalletMapping = async (req, res) => {
     }
 };
 
+const deleteBoxMapping = async (req, res) => {
+    try {
+        const data = await service.deleteBoxMappingAsync(req.body, req.user);
+        return res.status(200).json({ success: true, message: `Box ${data.boxNumber} removed from pallet ${data.removedFromPalletId}`, data });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
+const changeBoxPallet = async (req, res) => {
+    try {
+        const data = await service.changeBoxPalletAsync(req.body, req.user);
+        return res.status(200).json({ success: true, message: `Box ${data.boxNumber} moved from pallet ${data.fromPalletId} to ${data.toPalletId}`, data });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
 module.exports = {
+    deleteBoxMapping,
+    changeBoxPallet,
     validatePallet,
     addBox,
     completePallet,

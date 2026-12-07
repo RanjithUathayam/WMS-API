@@ -117,6 +117,9 @@ const authenticateToken = async (req, res, next) => {
     // Same shared-name limitation already accepted for '/item' and '/print' above.
     { endpoint: '/pallet',pattern:'palletMapping_list', moduleName: 'Pallet Mapping', type:'List' },
     { endpoint: '/complete',pattern:'palletMapping_creates', moduleName: 'Pallet Mapping Complete', type:'add' },
+    // Box corrections from the web Pallet Mapping Report — own literal first segments, no collision.
+    { endpoint: '/boxdelete',pattern:'palletMapping_deletes', moduleName: 'Pallet Mapping Box Delete', type:'delete' },
+    { endpoint: '/boxchange',pattern:'palletMapping_modifies', moduleName: 'Pallet Mapping Box Change Pallet', type:'update' },
 
     // Picking (routes/pickingRoutes.js, mounted at /api/picking). All three routes (Scan Pallet,
     // Scan Box, Complete Picking) live under one literal first segment '/pick' — checkPermission()
