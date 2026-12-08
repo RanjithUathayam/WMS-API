@@ -1,10 +1,11 @@
 const { sequelize } = require('../config/database');
 const { QueryTypes } = require('sequelize');
 
-/** Item/quantity breakdown for every box mapped to a pallet, read from T_PREBIN_BOX/T_PREBIN_ITEM (never re-entered), grouped by box + item so multiple scans of the same item on a box collapse into one inventory row. */
+/** Item/quantity breakdown for every box mapped to a pallet, read from T_PREBIN_BOX/T_PREBIN_ITEM (never re-entered), grouped by box + item so multiple scans of the same item on a box collapse into one inventory row. WarehouseCode is the box's warehouse (pallet mapping copy, else pre-binning). */
 async function getItemBreakdownForBoxes(transaction, palletMappingId) {
     return sequelize.query(`
-        SELECT pmb.BoxNumber, pi.ItemCode, MAX(pi.ItemGroup) AS ItemGroup, SUM(pi.Qty) AS Quantity
+        SELECT pmb.BoxNumber, pi.ItemCode, MAX(pi.ItemGroup) AS ItemGroup, SUM(pi.Qty) AS Quantity,
+               MAX(COALESCE(pmb.WarehouseCode, pb.WarehouseCode)) AS WarehouseCode
         FROM T_PALLET_MAPPING_BOX pmb WITH (NOLOCK)
         INNER JOIN T_PREBIN_BOX pb WITH (NOLOCK) ON pb.BoxNumber = pmb.BoxNumber
         INNER JOIN T_PREBIN_ITEM pi WITH (NOLOCK) ON pi.PreBinBoxID = pb.PreBinBoxID
@@ -17,18 +18,21 @@ async function getItemBreakdownForBoxes(transaction, palletMappingId) {
     });
 }
 
-/** Upserts one T_INVENTORY row on the (LocationID, PalletMappingID, BoxNumber, ItemCode) key — see sql/Inventory_Schema.sql. */
-async function upsertInventoryRow(transaction, { warehouseCode, rowCode, locationId, locationCode, palletMappingId, palletId, boxNumber, itemCode, itemGroup, quantity, mappedBy }) {
+/**
+ * Upserts one T_INVENTORY row on the (PalletMappingID, BoxNumber, ItemCode) key — see
+ * sql/LocationMapping_NoMaster_Migration.sql. locationId/rowCode are NULL for the no-master Location
+ * Mapping flow (the location is the scanned LocationCode); they are kept only for older rows.
+ */
+async function upsertInventoryRow(transaction, { warehouseCode, rowCode = null, locationId = null, locationCode, palletMappingId, palletId, boxNumber, itemCode, itemGroup, quantity, mappedBy }) {
     await sequelize.query(`
         MERGE T_INVENTORY WITH (HOLDLOCK) AS target
-        USING (SELECT :locationId AS LocationID, :palletMappingId AS PalletMappingID, :boxNumber AS BoxNumber, :itemCode AS ItemCode) AS src
-            ON target.LocationID = src.LocationID
-           AND target.PalletMappingID = src.PalletMappingID
+        USING (SELECT :palletMappingId AS PalletMappingID, :boxNumber AS BoxNumber, :itemCode AS ItemCode) AS src
+            ON target.PalletMappingID = src.PalletMappingID
            AND target.BoxNumber = src.BoxNumber
            AND target.ItemCode = src.ItemCode
         WHEN MATCHED THEN
             UPDATE SET Quantity = :quantity, ItemGroup = :itemGroup, WarehouseCode = :warehouseCode, RowCode = :rowCode,
-                       LocationCode = :locationCode, PalletID = :palletId, Status = 'AVAILABLE', UpdatedBy = :mappedBy, UpdatedAt = GETDATE()
+                       LocationID = :locationId, LocationCode = :locationCode, PalletID = :palletId, Status = 'AVAILABLE', UpdatedBy = :mappedBy, UpdatedAt = GETDATE()
         WHEN NOT MATCHED THEN
             INSERT (WarehouseCode, RowCode, LocationID, LocationCode, PalletMappingID, PalletID, BoxNumber, ItemCode, ItemGroup, Quantity, AllocatedQty, Status, CreatedBy, CreatedAt)
             VALUES (:warehouseCode, :rowCode, :locationId, :locationCode, :palletMappingId, :palletId, :boxNumber, :itemCode, :itemGroup, :quantity, 0, 'AVAILABLE', :mappedBy, GETDATE());

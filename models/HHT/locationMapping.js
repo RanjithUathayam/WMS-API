@@ -9,7 +9,7 @@ const LocationMapping = sequelize.define('T_LOCATION_MAPPING', {
     },
     LocationID: {
         type: DataTypes.INTEGER,
-        allowNull: false
+        allowNull: true // NULL for no-master mappings (sql/LocationMapping_NoMaster_Migration.sql)
     },
     LocationCode: {
         type: DataTypes.STRING,
@@ -63,7 +63,7 @@ const LocationMapping = sequelize.define('T_LOCATION_MAPPING', {
     timestamps: false,
     indexes: [
         {
-            fields: ['LocationID']
+            fields: ['LocationCode', 'Status']
         },
         {
             fields: ['PalletMappingID']

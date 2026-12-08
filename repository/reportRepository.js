@@ -338,7 +338,7 @@ async function getInventoryDetailsReportForExport(filters, { orderBy, maxRows })
 //      AVAILABLE, Quantity > 0 inventory rows, which already reflect picking.
 //   B) Pre-binning COMPLETED boxes that have NOT reached T_INVENTORY yet —
 //      quantities from T_PREBIN_ITEM; pallet (T_PALLET_MAPPING_BOX) and
-//      location (T_LOCATION currently holding that pallet) shown when present,
+//      location (the pallet's ACTIVE T_LOCATION_MAPPING row) shown when present,
 //      NULL otherwise. A box is in exactly one source (NOT EXISTS on BoxNumber).
 // Stage tells where the line is: PRE-BINNED / PALLET MAPPED / IN LOCATION.
 // Master_Part is a plain LEFT JOIN: ItemCode is its primary key, so it can't
@@ -358,18 +358,18 @@ const STOCK_LINES_SOURCE = `
 
         SELECT pb.WarehouseCode, pi.ItemCode, MAX(pi.ItemGroup) AS ItemGroup, pb.BoxNumber, pmb.PalletID, pmb.PalletMappingID,
                loc.LocationCode, loc.RowCode, CAST(SUM(pi.Qty) AS DECIMAL(18, 3)) AS Quantity, CAST(0 AS DECIMAL(18, 3)) AS AllocatedQty,
-               CAST(CASE WHEN loc.LocationID IS NOT NULL THEN 'IN LOCATION'
+               CAST(CASE WHEN loc.LocationMappingID IS NOT NULL THEN 'IN LOCATION'
                          WHEN pmb.PalletMappingBoxID IS NOT NULL THEN 'PALLET MAPPED'
                          ELSE 'PRE-BINNED' END AS NVARCHAR(20)) AS Stage,
                pb.CompletedAt AS StockDate
         FROM T_PREBIN_BOX pb WITH (NOLOCK)
         INNER JOIN T_PREBIN_ITEM pi WITH (NOLOCK) ON pi.PreBinBoxID = pb.PreBinBoxID
         LEFT JOIN T_PALLET_MAPPING_BOX pmb WITH (NOLOCK) ON pmb.BoxNumber = pb.BoxNumber
-        LEFT JOIN T_LOCATION loc WITH (NOLOCK) ON pmb.PalletMappingID IS NOT NULL AND loc.CurrentPalletMappingID = pmb.PalletMappingID
+        LEFT JOIN T_LOCATION_MAPPING loc WITH (NOLOCK) ON pmb.PalletMappingID IS NOT NULL AND loc.PalletMappingID = pmb.PalletMappingID AND loc.Status = 'ACTIVE'
         WHERE pb.Status = 'COMPLETED'
           AND NOT EXISTS (SELECT 1 FROM T_INVENTORY i WITH (NOLOCK) WHERE i.BoxNumber = pb.BoxNumber)
         GROUP BY pb.WarehouseCode, pi.ItemCode, pb.BoxNumber, pmb.PalletID, pmb.PalletMappingID, pmb.PalletMappingBoxID,
-                 loc.LocationID, loc.LocationCode, loc.RowCode, pb.CompletedAt
+                 loc.LocationMappingID, loc.LocationCode, loc.RowCode, pb.CompletedAt
         HAVING SUM(pi.Qty) > 0
     ) s`;
 const STOCK_MASTER_PART_JOIN = MASTER_PART_JOIN.replace('%ALIAS%', 's');

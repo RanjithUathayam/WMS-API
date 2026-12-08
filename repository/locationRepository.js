@@ -192,21 +192,6 @@ async function lockLocationById(transaction, locationId) {
     return rows[0] || null;
 }
 
-/** Locks the location row for mutation by its LocationCode (e.g. a barcode scan), inside a transaction. */
-async function lockLocationByCode(transaction, locationCode) {
-    const rows = await sequelize.query(`
-        SELECT LocationID, WarehouseCode, RowCode, PositionNo, LocationCode, Status,
-               CurrentPalletMappingID, CurrentPalletID, OccupiedBy, OccupiedAt
-        FROM T_LOCATION WITH (UPDLOCK, ROWLOCK, HOLDLOCK)
-        WHERE LocationCode = :locationCode
-    `, {
-        replacements: { locationCode },
-        transaction,
-        type: QueryTypes.SELECT
-    });
-    return rows[0] || null;
-}
-
 async function createLocation(transaction, { warehouseCode, rowCode, positionNo, locationCode, createdBy }) {
     try {
         const rows = await sequelize.query(`
@@ -275,19 +260,6 @@ async function setLocationStatus(transaction, locationId, status, updatedBy) {
     });
 }
 
-async function occupyLocation(transaction, locationId, { palletMappingId, palletId, occupiedBy }) {
-    await sequelize.query(`
-        UPDATE T_LOCATION
-        SET Status = 'OCCUPIED', CurrentPalletMappingID = :palletMappingId, CurrentPalletID = :palletId,
-            OccupiedBy = :occupiedBy, OccupiedAt = GETDATE(), UpdatedBy = :occupiedBy, UpdatedAt = GETDATE()
-        WHERE LocationID = :locationId
-    `, {
-        replacements: { locationId, palletMappingId, palletId, occupiedBy },
-        transaction,
-        type: QueryTypes.UPDATE
-    });
-}
-
 module.exports = {
     getWarehouses,
     isWarehouseValid,
@@ -298,10 +270,8 @@ module.exports = {
     findLocationByCombo,
     findLocationById,
     lockLocationById,
-    lockLocationByCode,
     createLocation,
     getLocationMappingHistoryCount,
     updateLocationCombo,
-    setLocationStatus,
-    occupyLocation
+    setLocationStatus
 };

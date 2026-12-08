@@ -418,39 +418,33 @@ Concurrency: validate/add-box/complete all take a row lock (`UPDLOCK, ROWLOCK, H
 
 ### 4.15 Location Mapping — mount `/api/location-mapping` (`routes/locationMappingRoutes.js` → `controller/locationMappingController.js` → `service/locationMappingService.js`)
 
-Uses **Style B** envelopes. Assigns an already-`COMPLETED` Pallet Mapping (§4.14) to a physical warehouse location, and — as a side effect of that same call — populates `T_INVENTORY` with the pallet's contents at that location.
+Uses **Style B** envelopes. **No Location Master.** HHT flow: scan Location QR → scan one or more Pallet QRs → **Complete**. The Location QR is not validated: the scanned text is stored as `LocationCode` as-is (`LocationID`/`RowCode`/`PositionNo` stay `NULL`), and one location can hold many pallets. Complete maps every scanned pallet (each one must have a `COMPLETED` Pallet Mapping, §4.14) and, in the same call, creates `T_INVENTORY` for the pallet's contents at that location. Needs `sql/LocationMapping_NoMaster_Migration.sql`.
 
 | Method | Path | Body/Params | Notes |
 |---|---|---|---|
-| POST | `/api/location-mapping/map` | `{ palletId, locationCode, whsCode?, rowCode? }` | Scans a pallet onto a location. `whsCode`/`rowCode` are optional cross-checks against the location resolved from `locationCode` — pass them if the scan UI has them, to catch a wrong/stale barcode read. |
+| GET | `/api/location-mapping/map/pallet/:palletId` | — | **Scan Pallet** (read only). Checks that the pallet can be mapped and returns `{ palletId, palletMappingId, status, warehouseCode, boxCount, totalQty }` for the HHT list. |
+| POST | `/api/location-mapping/map` | `{ locationCode, palletIds: [..] }` | **Complete.** Maps every pallet to `locationCode` and creates inventory. All-or-nothing. |
 
-Processing order (one DB transaction, both target rows locked for the duration):
-1. Locks the location by `locationCode`. 404 `LOCATION_NOT_FOUND` if it doesn't exist; 400 `LOCATION_MISMATCH` if a supplied `whsCode`/`rowCode` doesn't match that location's actual warehouse/row; 409 `LOCATION_NOT_AVAILABLE` if its `Status` isn't `AVAILABLE` (i.e. already `OCCUPIED`/`BLOCKED`/`INACTIVE`).
-2. Locks the pallet's latest mapping by `palletId` (same lookup Pallet Mapping's `validate`/`GET` use). 404 `PALLET_NOT_FOUND` if it has no mapping at all; 409 `PALLET_NOT_COMPLETED` if that mapping exists but isn't `COMPLETED` yet — **the pallet's Pallet Mapping validate → box → complete flow (§4.14) must finish first**, mapping a still-`OPEN` pallet is rejected.
-3. Inserts an `ACTIVE` audit row into `T_LOCATION_MAPPING` and flips the location to `Status: 'OCCUPIED'` (`CurrentPalletMappingID`/`CurrentPalletID`/`OccupiedBy`/`OccupiedAt` set). A DB-level unique-filtered-index backstop (one `ACTIVE` row per pallet, one per location) turns a race into 409 `PALLET_ALREADY_MAPPED` or `LOCATION_ALREADY_OCCUPIED` instead of double-booking.
-4. **Inventory side effect**: reads the item/quantity breakdown for every box mapped to that pallet (joining `T_PALLET_MAPPING_BOX` → `T_PREBIN_BOX` → `T_PREBIN_ITEM`, grouped by box + item) and upserts one `T_INVENTORY` row per (location, pallet mapping, box, item) via a `MERGE` — first successful mapping to a location is what actually creates the pallet's inventory records; re-mapping the same pallet/box/item combination updates quantity in place rather than duplicating rows.
+Pallet rules (checked on scan and again inside Complete): `PALLET_NOT_FOUND` (404) — no pallet mapping; `PALLET_NOT_COMPLETED` (409) — Pallet Mapping not completed yet; `PALLET_ALREADY_MAPPED` (409) — the pallet already has an `ACTIVE` location mapping (the message names that location); `PALLET_HAS_NO_BOXES` (409); `PALLET_MIXED_WAREHOUSE` / `PALLET_WAREHOUSE_UNKNOWN` (409) — the warehouse is taken from the pallet's boxes, so they must all belong to one warehouse.
 
-Response `data` (`toLocationMappingDto`):
+Complete processing (one DB transaction): pallet ids are trimmed and de-duplicated (case-insensitive), then locked in sorted order (so concurrent Completes can't deadlock). For each pallet it inserts one `ACTIVE` row into `T_LOCATION_MAPPING` (`UX_LOCMAP_ACTIVE_PALLET` turns a race into `PALLET_ALREADY_MAPPED`) and upserts one `T_INVENTORY` row per (pallet mapping, box, item) from `T_PALLET_MAPPING_BOX` → `T_PREBIN_BOX` → `T_PREBIN_ITEM`. Any failing pallet rolls back the whole Complete; the error body carries `palletId` naming it. Other request errors: `MISSING_FIELDS` (400, blank `locationCode`), `INVALID_LOCATION_CODE` (400, > 150 chars), `NO_PALLETS` (400), `TOO_MANY_PALLETS` (400, > 200).
+
+Complete response `data`:
 ```jsonc
 {
-  "locationMappingId": 1,
-  "locationId": 5,
-  "locationCode": "THNMOV-A-001",
-  "warehouseCode": "THNMOV",
-  "rowCode": "A",
-  "positionNo": 1,
-  "palletMappingId": 1,
-  "palletId": "PLT-0001",
-  "action": "MAPPED",
-  "status": "ACTIVE",
+  "locationCode": "A-01-05",
   "mappedBy": "...",
-  "mappedAt": "..."
+  "palletCount": 2,
+  "totalBoxCount": 3,
+  "totalQty": 20,
+  "pallets": [   // in scan order
+    { "locationMappingId": 101, "palletMappingId": 1, "palletId": "PLT-0001", "warehouseCode": "THNMOV",
+      "boxCount": 2, "itemLineCount": 3, "totalQty": 10, "mappedAt": "..." }
+  ]
 }
 ```
 
-Error codes → HTTP status: `MISSING_FIELDS` (400), `LOCATION_NOT_FOUND` (404), `LOCATION_MISMATCH` (400), `LOCATION_NOT_AVAILABLE` (409), `LOCATION_ALREADY_OCCUPIED` (409), `PALLET_NOT_FOUND` (404), `PALLET_NOT_COMPLETED` (409), `PALLET_ALREADY_MAPPED` (409).
-
-> ⚠️ **Permission table note**: `POST /map` keys off the `/map` first path segment → requires the `locationMapping_creates` rights pattern (per `authenticateToken.js`'s `moduleNames`). Unlike Pallet Mapping's `/box`, this segment isn't shared with any other module, so no extra permission gotcha here.
+> ⚠️ **Permission table note**: both routes key off the `/map` first path segment → require the `locationMapping_creates` rights pattern (per `authenticateToken.js`'s `moduleNames`). That segment isn't shared with any other module.
 
 ---
 

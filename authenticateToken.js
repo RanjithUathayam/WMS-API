@@ -103,8 +103,8 @@ const authenticateToken = async (req, res, next) => {
     // '/pallet' covers GET /pallet/:palletId/validate and GET /pallet/:palletId (both reads) and
     // shares the '/pallet' entry registered below for Pallet Mapping ('palletMapping_list') —
     // same shared-first-segment convention as '/box'/'/item'/'/print' elsewhere in this file.
-    // POST /map is the real pallet -> location scan/assign action, given its own literal segment
-    // (was POST / — an empty first segment that, like Location Master above, blocked everyone).
+    // Both routes live under '/map': GET /map/pallet/:palletId (scan check for one pallet) and
+    // POST /map (Complete: { locationCode, palletIds[] } — no Location Master, many pallets per location).
     { endpoint: '/map',pattern:'locationMapping_creates', moduleName: 'Location Mapping Map Pallet', type:'add' },
 
     // Pallet Mapping (routes/palletMappingRoutes.js, mounted at /api/pallet-mapping).

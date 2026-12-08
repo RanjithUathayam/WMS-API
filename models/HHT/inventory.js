@@ -13,11 +13,11 @@ const Inventory = sequelize.define('T_INVENTORY', {
     },
     RowCode: {
         type: DataTypes.STRING,
-        allowNull: false
+        allowNull: true
     },
     LocationID: {
         type: DataTypes.INTEGER,
-        allowNull: false
+        allowNull: true // NULL for no-master mappings (sql/LocationMapping_NoMaster_Migration.sql)
     },
     LocationCode: {
         type: DataTypes.STRING,
@@ -81,7 +81,7 @@ const Inventory = sequelize.define('T_INVENTORY', {
     indexes: [
         {
             unique: true,
-            fields: ['LocationID', 'PalletMappingID', 'BoxNumber', 'ItemCode']
+            fields: ['PalletMappingID', 'BoxNumber', 'ItemCode']
         },
         {
             fields: ['WarehouseCode', 'RowCode', 'Status']

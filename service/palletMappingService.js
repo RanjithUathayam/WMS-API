@@ -261,7 +261,7 @@ async function changeBoxPalletAsync(rawRequest, user) {
                 throw new PalletMappingError('WAREHOUSE_MISMATCH',
                     `Box ${boxNumber} belongs to warehouse ${box.WarehouseCode} but pallet ${newPalletId} holds boxes of warehouse ${otherWarehouse}.`);
             }
-            if (targetLocation && targetLocation.WarehouseCode !== box.WarehouseCode) {
+            if (targetLocation && targetLocation.WarehouseCode && targetLocation.WarehouseCode !== box.WarehouseCode) {
                 throw new PalletMappingError('WAREHOUSE_MISMATCH',
                     `Box ${boxNumber} belongs to warehouse ${box.WarehouseCode} but pallet ${newPalletId} is stored at ${targetLocation.LocationCode} (${targetLocation.WarehouseCode}).`);
             }
@@ -282,9 +282,9 @@ async function changeBoxPalletAsync(rawRequest, user) {
             const items = await repository.getItemBreakdownForBox(transaction, boxNumber);
             for (const item of items) {
                 await inventoryRepository.upsertInventoryRow(transaction, {
-                    warehouseCode: targetLocation.WarehouseCode,
-                    rowCode: targetLocation.RowCode,
-                    locationId: targetLocation.LocationID,
+                    warehouseCode: targetLocation.WarehouseCode || box.WarehouseCode,
+                    rowCode: targetLocation.RowCode || null,
+                    locationId: targetLocation.LocationID || null,
                     locationCode: targetLocation.LocationCode,
                     palletMappingId: target.PalletMappingID,
                     palletId: newPalletId,

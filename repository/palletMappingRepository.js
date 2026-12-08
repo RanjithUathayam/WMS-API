@@ -219,12 +219,11 @@ async function getBoxStockActivity(transaction, palletMappingId, boxNumber) {
     };
 }
 
-/** The location a pallet currently sits on (its ACTIVE location mapping), or null when it hasn't been put away yet. */
+/** The location a pallet currently sits on (its ACTIVE location mapping), or null when it hasn't been put away yet. Read from T_LOCATION_MAPPING itself — new mappings have no Location Master row (LocationID/RowCode NULL). */
 async function findActiveLocationForMapping(transaction, palletMappingId) {
     const rows = await sequelize.query(`
-        SELECT TOP 1 l.LocationID, l.LocationCode, l.WarehouseCode, l.RowCode
+        SELECT TOP 1 lm.LocationID, lm.LocationCode, lm.WarehouseCode, lm.RowCode
         FROM T_LOCATION_MAPPING lm WITH (NOLOCK)
-        INNER JOIN T_LOCATION l WITH (NOLOCK) ON l.LocationID = lm.LocationID
         WHERE lm.PalletMappingID = :palletMappingId AND lm.Status = 'ACTIVE'
         ORDER BY lm.LocationMappingID DESC
     `, {

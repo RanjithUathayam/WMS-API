@@ -9,37 +9,74 @@ function isUniqueViolation(error) {
     return !!original && SQL_UNIQUE_VIOLATION_NUMBERS.includes(original.number);
 }
 
-/** SQL Server's duplicate-key error message names the violated index — used to tell the two DB-level concurrency backstops apart (UX_LOCMAP_ACTIVE_LOCATION vs UX_LOCMAP_ACTIVE_PALLET). */
-function violatedIndexName(error) {
-    const original = error && error.original;
-    const message = (original && original.message) || '';
-    const match = message.match(/unique index '([^']+)'/i);
-    return match ? match[1] : null;
+/**
+ * Read-only summary of a pallet's latest mapping for the Location Mapping scan: status, box count,
+ * total qty, the warehouse(s) of its boxes and the location it is already in (if any).
+ */
+async function getPalletSummary(palletId) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 pm.PalletMappingID, pm.PalletID, pm.Status, pm.PickingStatus,
+               box.BoxCount, box.TotalQty, box.WarehouseCount, box.WarehouseCode,
+               lm.LocationCode AS ActiveLocationCode
+        FROM T_PALLET_MAPPING pm WITH (NOLOCK)
+        OUTER APPLY (
+            SELECT COUNT(1) AS BoxCount, ISNULL(SUM(b.BoxTotalQty), 0) AS TotalQty,
+                   COUNT(DISTINCT b.WarehouseCode) AS WarehouseCount, MAX(b.WarehouseCode) AS WarehouseCode
+            FROM T_PALLET_MAPPING_BOX b WITH (NOLOCK)
+            WHERE b.PalletMappingID = pm.PalletMappingID
+        ) box
+        OUTER APPLY (
+            SELECT TOP 1 l.LocationCode
+            FROM T_LOCATION_MAPPING l WITH (NOLOCK)
+            WHERE l.PalletMappingID = pm.PalletMappingID AND l.Status = 'ACTIVE'
+            ORDER BY l.LocationMappingID DESC
+        ) lm
+        WHERE pm.PalletID = :palletId
+        ORDER BY pm.PalletMappingID DESC
+    `, {
+        replacements: { palletId },
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
 }
 
-/** Inserts an ACTIVE location<->pallet mapping row (audit trail per T_LOCATION_MAPPING). Fails with a mapped error code if either side already has an ACTIVE mapping. */
-async function insertLocationMapping(transaction, { locationId, locationCode, warehouseCode, rowCode, positionNo, palletMappingId, palletId, mappedBy }) {
+/** The pallet's ACTIVE location mapping, read inside the Complete transaction (after the pallet row is locked). */
+async function findActiveMappingForPallet(transaction, palletMappingId) {
+    const rows = await sequelize.query(`
+        SELECT TOP 1 LocationMappingID, LocationCode
+        FROM T_LOCATION_MAPPING
+        WHERE PalletMappingID = :palletMappingId AND Status = 'ACTIVE'
+        ORDER BY LocationMappingID DESC
+    `, {
+        replacements: { palletMappingId },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows[0] || null;
+}
+
+/**
+ * Inserts an ACTIVE location<->pallet mapping row. The location is the scanned Location QR as-is
+ * (no Location Master: LocationID/RowCode/PositionNo stay NULL). Many pallets may share a location;
+ * a pallet may have only one ACTIVE row (UX_LOCMAP_ACTIVE_PALLET).
+ */
+async function insertLocationMapping(transaction, { locationCode, warehouseCode, palletMappingId, palletId, mappedBy }) {
     try {
         const rows = await sequelize.query(`
             INSERT INTO T_LOCATION_MAPPING
                 (LocationID, LocationCode, WarehouseCode, RowCode, PositionNo, PalletMappingID, PalletID, Action, Status, MappedBy, MappedAt)
-            OUTPUT INSERTED.LocationMappingID, INSERTED.LocationID, INSERTED.LocationCode, INSERTED.WarehouseCode,
-                   INSERTED.RowCode, INSERTED.PositionNo, INSERTED.PalletMappingID, INSERTED.PalletID,
-                   INSERTED.Action, INSERTED.Status, INSERTED.MappedBy, INSERTED.MappedAt
-            VALUES (:locationId, :locationCode, :warehouseCode, :rowCode, :positionNo, :palletMappingId, :palletId, 'MAPPED', 'ACTIVE', :mappedBy, GETDATE())
+            OUTPUT INSERTED.LocationMappingID, INSERTED.LocationCode, INSERTED.WarehouseCode,
+                   INSERTED.PalletMappingID, INSERTED.PalletID, INSERTED.Action, INSERTED.Status,
+                   INSERTED.MappedBy, INSERTED.MappedAt
+            VALUES (NULL, :locationCode, :warehouseCode, NULL, NULL, :palletMappingId, :palletId, 'MAPPED', 'ACTIVE', :mappedBy, GETDATE())
         `, {
-            replacements: { locationId, locationCode, warehouseCode, rowCode, positionNo, palletMappingId, palletId, mappedBy },
+            replacements: { locationCode, warehouseCode, palletMappingId, palletId, mappedBy },
             transaction,
             type: QueryTypes.SELECT
         });
         return rows[0];
     } catch (error) {
         if (isUniqueViolation(error)) {
-            if (violatedIndexName(error) === 'UX_LOCMAP_ACTIVE_LOCATION') {
-                const duplicateError = new Error(`Location ${locationCode} was just occupied by another request.`);
-                duplicateError.code = 'LOCATION_ALREADY_OCCUPIED';
-                throw duplicateError;
-            }
             const duplicateError = new Error(`Pallet ${palletId} is already mapped to a location.`);
             duplicateError.code = 'PALLET_ALREADY_MAPPED';
             throw duplicateError;
@@ -49,5 +86,7 @@ async function insertLocationMapping(transaction, { locationId, locationCode, wa
 }
 
 module.exports = {
+    getPalletSummary,
+    findActiveMappingForPallet,
     insertLocationMapping
 };
