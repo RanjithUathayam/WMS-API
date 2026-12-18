@@ -215,8 +215,10 @@ async function getPalletMappingReportForExport(filters, { orderBy, maxRows }) {
 }
 
 // ---------------------------------------------------------------------------
-// Location Mapping Report — T_LOCATION_MAPPING (append-only audit trail) left-joined
-// to T_LOCATION for the location's *current* status. ItemCode is filter-only (via EXISTS),
+// Location Mapping Report — T_LOCATION_MAPPING (append-only audit trail). There is no Location
+// master any more (the scanned Location QR is stored as-is in LocationCode), so the location's
+// *current* status is derived from T_LOCATION_MAPPING itself: OCCUPIED when the LocationCode has any
+// ACTIVE mapping, with every pallet currently there (a location can hold many pallets). ItemCode is filter-only (via EXISTS),
 // not a displayed column, since a location mapping row is pallet-grain, not item-grain.
 // ---------------------------------------------------------------------------
 function buildLocationMappingQuery(filters) {
@@ -243,7 +245,7 @@ function buildLocationMappingQuery(filters) {
         conditions.push(`(lm.LocationCode LIKE :search OR lm.WarehouseCode LIKE :search OR lm.RowCode LIKE :search
             OR CAST(lm.PositionNo AS NVARCHAR(20)) LIKE :search OR lm.PalletID LIKE :search OR CAST(lm.PalletMappingID AS NVARCHAR(20)) LIKE :search
             OR lm.Action LIKE :search OR lm.Status LIKE :search OR lm.MappedBy LIKE :search
-            OR loc.Status LIKE :search OR loc.CurrentPalletID LIKE :search)`);
+            OR cur.CurrentLocationStatus LIKE :search OR cur.CurrentOccupyingPalletID LIKE :search)`);
         replacements.search = `%${filters.search}%`;
     }
 
@@ -253,11 +255,16 @@ function buildLocationMappingQuery(filters) {
             lm.WarehouseCode AS WarehouseCode, lm.RowCode AS RowCode, lm.PositionNo AS PositionNo,
             lm.PalletMappingID AS PalletMappingID, lm.PalletID AS PalletID, lm.Action AS Action, lm.Status AS MappingStatus,
             lm.MappedBy AS MappedBy, lm.MappedAt AS MappedAt,
-            loc.Status AS CurrentLocationStatus, loc.CurrentPalletID AS CurrentOccupyingPalletID
+            cur.CurrentLocationStatus AS CurrentLocationStatus, cur.CurrentOccupyingPalletID AS CurrentOccupyingPalletID
         `,
         fromJoin: `
             T_LOCATION_MAPPING lm WITH (NOLOCK)
-            LEFT JOIN T_LOCATION loc WITH (NOLOCK) ON loc.LocationID = lm.LocationID
+            OUTER APPLY (
+                SELECT CASE WHEN COUNT(*) > 0 THEN 'OCCUPIED' ELSE 'AVAILABLE' END AS CurrentLocationStatus,
+                       STRING_AGG(CAST(a.PalletID AS NVARCHAR(MAX)), ', ') AS CurrentOccupyingPalletID
+                FROM T_LOCATION_MAPPING a WITH (NOLOCK)
+                WHERE a.LocationCode = lm.LocationCode AND a.Status = 'ACTIVE'
+            ) cur
         `,
         whereSql: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
         groupBy: null,
