@@ -3,9 +3,11 @@ jest.mock('../config/database', () => ({
 }));
 jest.mock('../repository/rackRepository');
 jest.mock('../repository/preBinningRepository');
+jest.mock('../service/settingsService');
 
 const repository = require('../repository/rackRepository');
 const service = require('../service/rackService');
+const settingsService = require('../service/settingsService');
 
 // No master data: a rack is just (warehouse, scanned rack code).
 const RACK = { WarehouseCode: 'WH1', LocationCode: 'WH1-A-005' };
@@ -16,6 +18,7 @@ const TAG_QR_2 = 'ITM-1|T1|GRN1|GRP|0002|3';
 
 beforeEach(() => {
     jest.clearAllMocks();
+    settingsService.isRackStoreTagValidationEnabled.mockResolvedValue(true);
     repository.findWarehouse.mockImplementation(async (code) => (String(code).toUpperCase() === 'WH1' || String(code).toUpperCase() === 'WH2')
         ? { whsCode: String(code).toUpperCase(), whsName: 'Warehouse ' + code } : null);
     repository.lockRack.mockResolvedValue(undefined);
@@ -160,6 +163,21 @@ describe('scanItemAsync', () => {
             .rejects.toMatchObject({ code: 'TAG_ALREADY_STORED' });
     });
 
+    test('store: validation OFF accepts a label already stored in a rack', async () => {
+        settingsService.isRackStoreTagValidationEnabled.mockResolvedValue(false);
+        repository.findTag.mockResolvedValue({ Status: 'STORED', WarehouseCode: 'WH1', LocationCode: 'WH1-A-006' });
+        await expect(service.scanItemAsync({ whsCode: 'WH1', mode: 'STORE', rackCode: 'WH1-A-005', itemQr: TAG_QR }))
+            .resolves.toMatchObject({ item: { qty: 2, tagged: true } });
+    });
+
+    test('pick: validation OFF does not relax the picking checks', async () => {
+        settingsService.isRackStoreTagValidationEnabled.mockResolvedValue(false);
+        repository.findRackStockRow.mockResolvedValue({ RackInventoryID: 1, Quantity: 10 });
+        repository.findTag.mockResolvedValue({ Status: 'PICKED', WarehouseCode: 'WH1', LocationCode: 'WH1-A-005' });
+        await expect(service.scanItemAsync({ whsCode: 'WH1', mode: 'PICK', rackCode: 'WH1-A-005', itemQr: TAG_QR }))
+            .rejects.toMatchObject({ code: 'TAG_ALREADY_PICKED' });
+    });
+
     test('store: a previously picked label can be stored again', async () => {
         repository.findTag.mockResolvedValue({ Status: 'PICKED', WarehouseCode: 'WH1', LocationCode: 'WH1-A-006' });
         await expect(service.scanItemAsync({ whsCode: 'WH1', mode: 'STORE', rackCode: 'WH1-A-005', itemQr: TAG_QR })).resolves.toBeTruthy();
@@ -290,6 +308,22 @@ describe('saveAsync — store', () => {
         await expect(service.saveAsync({ whsCode: 'WH1', mode: 'STORE', rackCode: 'WH1-A-005', items: [{ itemQr: TAG_QR }] }, {}))
             .rejects.toMatchObject({ code: 'TAG_ALREADY_STORED' });
         expect(repository.insertTransactionDetail).not.toHaveBeenCalled();
+    });
+
+    test('validation OFF: a label already stored elsewhere is saved and its qty added', async () => {
+        settingsService.isRackStoreTagValidationEnabled.mockResolvedValue(false);
+        repository.lockTag.mockResolvedValue({ Status: 'STORED', WarehouseCode: 'WH1', LocationCode: 'WH1-A-006' });
+        repository.lockRackStockRow.mockResolvedValue({ RackInventoryID: 11, Quantity: '10.000' });
+        const result = await service.saveAsync({ whsCode: 'WH1', mode: 'STORE', rackCode: 'WH1-A-005', items: [{ itemQr: TAG_QR }] }, { UserName: 'op' });
+        expect(repository.setRackStockQty).toHaveBeenCalledWith({}, 11, expect.objectContaining({ quantity: 12 }));
+        expect(repository.upsertTag).toHaveBeenCalledWith({}, expect.objectContaining({ uniqueNumber: '0001', status: 'STORED', locationCode: 'WH1-A-005' }));
+        expect(result).toMatchObject({ totalQty: 2, duplicate: false });
+    });
+
+    test('validation OFF: still rejects the same label twice in one save', async () => {
+        settingsService.isRackStoreTagValidationEnabled.mockResolvedValue(false);
+        await expect(service.saveAsync({ whsCode: 'WH1', mode: 'STORE', rackCode: 'WH1-A-005', items: [{ itemQr: TAG_QR }, { itemQr: TAG_QR }] }, {}))
+            .rejects.toMatchObject({ code: 'DUPLICATE_SCAN' });
     });
 
     test('stores into a brand-new rack (first store creates its inventory)', async () => {

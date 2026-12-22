@@ -140,6 +140,11 @@ const authenticateToken = async (req, res, next) => {
     { endpoint: '/rackhistory',pattern:'rackManagement_list', moduleName: 'Rack Management History', type:'List' },
     { endpoint: '/racksave',pattern:'rackManagement_creates', moduleName: 'Rack Management Save', type:'add' },
 
+    // Application settings (routes/settingsRoutes.js, mounted at /api/settings) — web Masters > Settings.
+    // Own literal first segments, no collision with any other entry.
+    { endpoint: '/appsettings',pattern:'master_settings_list', moduleName: 'Application Settings', type:'List' },
+    { endpoint: '/appsettingsupdate',pattern:'master_settings_modifies', moduleName: 'Application Settings Update', type:'update' },
+
     // Reports (routes/reportRoutes.js, mounted at /api/reports). Read-only, each report gets its
     // own dedicated pattern — the five segment names below don't collide with any existing
     // moduleNames entry (checked: /pallet, /complete, /box, /details, /inventory, /list, /summary,

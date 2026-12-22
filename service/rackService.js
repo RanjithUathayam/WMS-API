@@ -2,6 +2,7 @@ const { sequelize } = require('../config/database');
 const repository = require('../repository/rackRepository');
 const { parseItemQr } = require('./preBinningService');
 const { isBlank, readString, toQty, subtractQty, sumQty } = require('./pickingCommon');
+const settingsService = require('./settingsService');
 
 /**
  * Rack Management — Rack Store (adds loose items to a rack) and Rack Picking (takes them out).
@@ -157,11 +158,15 @@ function parseItemScan(rawQr, whsCode) {
     }
 }
 
-/** Tag state rules shared by Scan Item (read-only pre-check) and Save (authoritative, under lock). */
-function assertTagAllowed(mode, tag, line, rack) {
+/**
+ * Tag state rules shared by Scan Item (read-only pre-check) and Save (authoritative, under lock).
+ * storeTagValidation = the RACK_STORE_TAG_VALIDATION setting (web Masters > Settings). When it is OFF,
+ * Store does not check whether the label is already stored — every scan is accepted and its qty added.
+ */
+function assertTagAllowed(mode, tag, line, rack, { storeTagValidation = true } = {}) {
     if (!tag) return;
     const label = tagLabel(line);
-    if (mode === 'STORE' && tag.Status === 'STORED') {
+    if (mode === 'STORE' && storeTagValidation && tag.Status === 'STORED') {
         const where = tag.WarehouseCode ? `${tag.LocationCode} (${tag.WarehouseCode})` : tag.LocationCode;
         throw new RackError('TAG_ALREADY_STORED', `Item ${label} is already stored in rack ${where}.`,
             { itemType: line.itemType, grnNo: line.grnNo, uniqueNumber: line.uniqueNumber, rackCode: tag.LocationCode, warehouseCode: tag.WarehouseCode || null });
@@ -289,7 +294,8 @@ async function scanItemAsync(body) {
     const availableQty = stockRow ? toQty(stockRow.Quantity) : 0;
 
     if (line.tagged) {
-        assertTagAllowed(mode, await repository.findTag(line), line, rack);
+        const storeTagValidation = mode === 'STORE' ? await settingsService.isRackStoreTagValidationEnabled() : true;
+        assertTagAllowed(mode, await repository.findTag(line), line, rack, { storeTagValidation });
     }
 
     const qty = line.tagged ? line.qty : 1;
@@ -404,6 +410,10 @@ async function saveAsync(body, user) {
     }
 
     const totalQty = sumQty(req.lines.map(l => l.qty));
+    // Read once, before the transaction, so the whole batch is checked with the same setting.
+    const storeTagValidation = req.mode === 'STORE' && req.lines.some(l => l.tagged)
+        ? await settingsService.isRackStoreTagValidationEnabled()
+        : true;
 
     try {
         const saved = await sequelize.transaction(async (transaction) => {
@@ -462,7 +472,7 @@ async function saveAsync(body, user) {
             const taggedLines = req.lines.filter(l => l.tagged).sort((a, b) => tagKey(a).localeCompare(tagKey(b)));
             for (const line of taggedLines) {
                 const tag = await repository.lockTag(transaction, line);
-                assertTagAllowed(req.mode, tag, line, rack);
+                assertTagAllowed(req.mode, tag, line, rack, { storeTagValidation });
                 await repository.upsertTag(transaction, {
                     itemType: line.itemType, itemCode: line.itemCode, grnNo: line.grnNo, uniqueNumber: line.uniqueNumber,
                     status: req.mode === 'STORE' ? 'STORED' : 'PICKED',
