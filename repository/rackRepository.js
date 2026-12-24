@@ -166,6 +166,35 @@ async function setRackStockQty(transaction, rackInventoryId, { quantity, itemGro
     });
 }
 
+/** Every item with stock in one rack location, row-locked for the web delete (caller holds lockRack). */
+async function lockRackLocationStock(transaction, whsCode, rackCode) {
+    return sequelize.query(`
+        SELECT RackInventoryID, WarehouseCode, LocationCode, ItemCode, ItemGroup, Quantity
+        FROM T_RACK_INVENTORY WITH (UPDLOCK, ROWLOCK)
+        WHERE WarehouseCode = :whsCode AND LocationCode = :rackCode AND Quantity > 0
+        ORDER BY ItemCode
+    `, {
+        replacements: { whsCode, rackCode },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+}
+
+/** Web delete: the labelled pieces of an item still STORED in the rack are no longer there — mark them PICKED. Returns the count. */
+async function releaseStoredTags(transaction, { warehouseCode, locationCode, itemCode, transactionId, updatedBy }) {
+    const rows = await sequelize.query(`
+        UPDATE T_RACK_ITEM_TAG
+        SET Status = 'PICKED', LastTransactionID = :transactionId, UpdatedBy = :updatedBy, UpdatedAt = GETDATE()
+        WHERE WarehouseCode = :warehouseCode AND LocationCode = :locationCode AND ItemCode = :itemCode AND Status = 'STORED';
+        SELECT @@ROWCOUNT AS released;
+    `, {
+        replacements: { warehouseCode, locationCode, itemCode, transactionId, updatedBy },
+        transaction,
+        type: QueryTypes.SELECT
+    });
+    return rows[0] ? Number(rows[0].released) || 0 : 0;
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Labelled pieces (T_RACK_ITEM_TAG)
  * ---------------------------------------------------------------------------------------------- */
@@ -352,6 +381,8 @@ module.exports = {
     lockRackStockRow,
     insertRackStockRow,
     setRackStockQty,
+    lockRackLocationStock,
+    releaseStoredTags,
     findTag,
     lockTag,
     upsertTag,

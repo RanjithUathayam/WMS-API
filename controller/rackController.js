@@ -67,11 +67,26 @@ const listHistory = handle(req => service.listHistoryAsync(req.query), 'Rack tra
 
 const getHistory = handle(req => service.getHistoryAsync(req.params.transactionId), 'Rack transaction');
 
+/** Web Rack Inventory: Location Code based item delete. 200 with per-item results (success = anything deleted). */
+const deleteInventory = async (req, res) => {
+    try {
+        const data = await service.deleteRackItemsAsync(req.body, req.user);
+        return res.status(200).json({
+            success: data.deleted.length > 0,
+            message: `${data.deleted.length} item(s) deleted from rack location(s).`,
+            data
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
 module.exports = {
     getWarehouses,
     scanRack,
     scanItem,
     save,
     listHistory,
-    getHistory
+    getHistory,
+    deleteInventory
 };

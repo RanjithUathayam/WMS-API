@@ -16,6 +16,7 @@ const ERROR_STATUS = {
     BOX_WAREHOUSE_MISMATCH: 409,
     BOX_ITEMGROUP_MISMATCH: 409,
     BOX_ALREADY_MAPPED: 409,
+    TOO_MANY_BOXES: 400,
     DUPLICATE_ITEM_UNIQUE_NUMBER: 409
 };
 
@@ -117,7 +118,26 @@ const deleteBox = async (req, res) => {
     }
 };
 
+/** Web Pre-Binning Report: multi-select delete. Always 200 with per-box results (deleted / failed). */
+const bulkDeleteBoxes = async (req, res) => {
+    try {
+        const data = await service.bulkDeleteBoxesAsync(req.body, req.user);
+        console.log(JSON.stringify({
+            action: 'BULK_DELETE_BOX', user: req.user && req.user.UserName, requested: data.requested,
+            deleted: data.deleted.map(d => d.boxNumber), failed: data.failed.map(f => f.boxNumber), timestamp: new Date().toISOString()
+        }));
+        return res.status(200).json({
+            success: data.deleted.length > 0,
+            message: `${data.deleted.length} of ${data.requested} box(es) deleted.`,
+            data
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
 module.exports = {
+    bulkDeleteBoxes,
     getWarehouses,
     getWarehouseStock,
     validateBox,

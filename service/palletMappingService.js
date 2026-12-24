@@ -2,6 +2,7 @@ const { sequelize } = require('../config/database');
 const repository = require('../repository/palletMappingRepository');
 const inventoryRepository = require('../repository/inventoryRepository');
 const pickingRepository = require('../repository/pickingRepository');
+const preBinningService = require('./preBinningService');
 
 class PalletMappingError extends Error {
     constructor(code, message) {
@@ -312,8 +313,62 @@ async function changeBoxPalletAsync(rawRequest, user) {
     };
 }
 
+const MAX_BULK_DELETE = 500;
+
+/**
+ * Web Pallet Mapping Report multi-select delete. For every box, in its own transaction:
+ * removes it from its pallet (same rules/side effects as deleteBoxMappingAsync — refused once stock
+ * moved on it) and, when deletePreBinning is true (default), also deletes the box's Pre-Binning data
+ * (T_PREBIN_BOX/T_PREBIN_ITEM, its T_BIN_COMPLETE rows, ERP_Pre_Binning.Binning_Qty re-synced).
+ * Both happen atomically, so a box never ends up half-deleted. One refused box does not block the rest.
+ * Body: { boxNumbers: string[], deletePreBinning?: boolean }.
+ */
+async function bulkDeleteBoxesAsync(rawRequest, user) {
+    const list = rawRequest && Array.isArray(rawRequest.boxNumbers) ? rawRequest.boxNumbers : [];
+    const boxNumbers = [...new Set(list.map(b => String(b === undefined || b === null ? '' : b).trim()).filter(Boolean))];
+    if (boxNumbers.length === 0) {
+        throw new PalletMappingError('MISSING_FIELDS', 'Select at least one box to delete.');
+    }
+    if (boxNumbers.length > MAX_BULK_DELETE) {
+        throw new PalletMappingError('TOO_MANY_BOXES', `At most ${MAX_BULK_DELETE} boxes can be deleted at once.`);
+    }
+    const deletePreBinning = !(rawRequest && rawRequest.deletePreBinning === false);
+
+    const deleted = [];
+    const failed = [];
+    for (const boxNumber of boxNumbers) {
+        try {
+            const result = await sequelize.transaction(async (transaction) => {
+                const box = await lockMovableBox(transaction, boxNumber);
+                const source = await repository.lockMappingById(transaction, box.PalletMappingID);
+
+                await repository.deleteInventoryForBox(transaction, box.PalletMappingID, boxNumber);
+                await repository.deleteMappingBox(transaction, box.PalletMappingBoxID);
+                await repository.refreshBoxCount(transaction, box.PalletMappingID);
+                await refreshPickingStatusIfStarted(transaction, source);
+
+                let preBinning = null;
+                if (deletePreBinning) {
+                    // The mapping row is gone inside this transaction, so the pre-binning delete's
+                    // "already mapped" guard passes; any other refusal rolls the mapping removal back too.
+                    preBinning = await preBinningService.deleteBoxInTransaction(transaction, boxNumber, box.WarehouseCode || null);
+                }
+                return { boxNumber, removedFromPalletId: box.PalletID, preBinningDeleted: !!preBinning };
+            });
+            deleted.push(result);
+        } catch (error) {
+            const known = error instanceof PalletMappingError || error instanceof preBinningService.PreBinningError;
+            if (!known) console.error(`Pallet Mapping bulk delete failed for box ${boxNumber}:`, error);
+            failed.push({ boxNumber, code: error.code || 'INTERNAL_ERROR', message: known ? error.message : 'Something went wrong.' });
+        }
+    }
+
+    return { requested: boxNumbers.length, deletePreBinning, deleted, failed, deletedBy: user && user.UserName };
+}
+
 module.exports = {
     PalletMappingError,
+    bulkDeleteBoxesAsync,
     validatePalletAsync,
     addBoxAsync,
     completePalletAsync,

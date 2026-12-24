@@ -77,6 +77,8 @@ const authenticateToken = async (req, res, next) => {
     { endpoint: '/warehouses',pattern:'preBinning_list', moduleName: 'Pre-Binning Warehouses', type:'List' },
     { endpoint: '/warehouse-stock',pattern:'preBinning_list', moduleName: 'Pre-Binning Warehouse Stock', type:'List' },
     { endpoint: '/box',pattern:'preBinning_creates', moduleName: 'Pre-Binning Box', type:'add' },
+    // Web Pre-Binning Report multi-select delete — own literal first segment, no collision.
+    { endpoint: '/prebinboxdelete',pattern:'preBinning_deletes', moduleName: 'Pre-Binning Box Bulk Delete', type:'delete' },
     // NOTE: no entry added here for POST /item/scan — '/item' already exists below for
     // GET /api/transaction/item (Item Inventory List) and the two would collide (same first
     // segment). It intentionally falls through to that entry's 'transaction_item_list' pattern;
@@ -120,6 +122,8 @@ const authenticateToken = async (req, res, next) => {
     // Box corrections from the web Pallet Mapping Report — own literal first segments, no collision.
     { endpoint: '/boxdelete',pattern:'palletMapping_deletes', moduleName: 'Pallet Mapping Box Delete', type:'delete' },
     { endpoint: '/boxchange',pattern:'palletMapping_modifies', moduleName: 'Pallet Mapping Box Change Pallet', type:'update' },
+    // Multi-select delete from the report: removes the pallet mapping AND the box's pre-binning data.
+    { endpoint: '/boxbulkdelete',pattern:'palletMapping_deletes', moduleName: 'Pallet Mapping Box Bulk Delete', type:'delete' },
 
     // Picking (routes/pickingRoutes.js, mounted at /api/picking). All three routes (Scan Pallet,
     // Scan Box, Complete Picking) live under one literal first segment '/pick' — checkPermission()
@@ -165,6 +169,8 @@ const authenticateToken = async (req, res, next) => {
     // The Rack Inventory drill-down calls /racktransactions too, so grant both together.
     { endpoint: '/rackinventory',pattern:'inventory_rack_list', moduleName: 'Rack Inventory', type:'List' },
     { endpoint: '/racktransactions',pattern:'report_rackManagement_list', moduleName: 'Rack Management Report', type:'List' },
+    // Web Rack Inventory delete (POST /api/rack/rackinventorydelete) — sql/RackInventoryDelete_Migration.sql.
+    { endpoint: '/rackinventorydelete',pattern:'inventory_rack_deletes', moduleName: 'Rack Inventory Delete', type:'delete' },
 
     // Label Print Configuration & Printing (routes/labelPrintRoutes.js, mounted at /api/label-print).
     // '/job' covers both POST /job (create) and GET /job/:printJobId/preview — same first segment.

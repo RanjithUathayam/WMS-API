@@ -616,6 +616,7 @@ function buildRackTransactionQuery(filters) {
             d.UniqueNumber AS UniqueNumber, d.Qty AS Qty,
             CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END AS StoredQty,
             CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END AS PickedQty,
+            CASE WHEN t.TransactionType = 'DELETE' THEN d.Qty ELSE 0 END AS DeletedQty,
             d.QtyBefore AS QtyBefore, d.QtyAfter AS QtyAfter,
             t.CreatedBy AS CreatedBy, t.CreatedAt AS CreatedAt, t.DeviceID AS DeviceID,
             ${MASTER_PART_SELECT}
@@ -629,6 +630,7 @@ function buildRackTransactionQuery(filters) {
         groupBy: null,
         sumSelect: `SUM(CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END) AS StoredQty,
             SUM(CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END) AS PickedQty,
+            SUM(CASE WHEN t.TransactionType = 'DELETE' THEN d.Qty ELSE 0 END) AS DeletedQty,
             COUNT(DISTINCT t.RackTransactionID) AS TransactionCount`,
         replacements
     };

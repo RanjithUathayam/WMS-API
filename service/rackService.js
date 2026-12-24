@@ -574,8 +574,118 @@ async function getHistoryAsync(transactionIdRaw) {
     return { ...toTransactionDto(header), items: details.map(toDetailDto) };
 }
 
+/* ================================================================================================
+ * Web Rack Inventory: Location Code based item delete
+ * ============================================================================================== */
+
+const MAX_DELETE_ITEMS = 500;
+const DELETE_DEVICE_ID = 'WEB';
+
+/** One entry per location: { warehouseCode, locationCode, itemCodes: Set (upper-cased) }. */
+function parseDeleteRequest(body) {
+    const list = body && Array.isArray(body.items) ? body.items : [];
+    const wholeLocation = !!(body && (body.wholeLocation === true || body.wholeLocation === 'true'));
+    if (list.length === 0) {
+        throw new RackError('MISSING_FIELDS', 'Select at least one item to delete.');
+    }
+    if (list.length > MAX_DELETE_ITEMS) {
+        throw new RackError('TOO_MANY_LINES', `At most ${MAX_DELETE_ITEMS} items can be deleted at once.`);
+    }
+
+    const locations = new Map();
+    for (const entry of list) {
+        const warehouseCode = readString(entry && (entry.warehouseCode || entry.whsCode));
+        const locationCode = readString(entry && (entry.locationCode || entry.rackCode));
+        const itemCode = readString(entry && entry.itemCode);
+        if (isBlank(warehouseCode) || isBlank(locationCode) || (!wholeLocation && isBlank(itemCode))) {
+            throw new RackError('MISSING_FIELDS', 'Every item to delete needs warehouseCode, locationCode and itemCode.');
+        }
+        const key = `${warehouseCode}|${locationCode}`.toUpperCase();
+        if (!locations.has(key)) locations.set(key, { warehouseCode, locationCode, itemCodes: new Set() });
+        if (!isBlank(itemCode)) locations.get(key).itemCodes.add(itemCode.toUpperCase());
+    }
+    return { wholeLocation, locations: [...locations.values()] };
+}
+
+/**
+ * Removes items from rack locations (web Rack Inventory). Per location, in its own transaction under the
+ * same rack lock Save uses: every targeted item's Quantity is set to 0, its STORED labelled pieces are
+ * marked PICKED, and one 'DELETE' rack transaction (RDxxxxxxxx) records what was removed.
+ * wholeLocation = true deletes every item in each given location, otherwise only the given items.
+ * One failing location does not block the others. Body: { items: [{ warehouseCode, locationCode, itemCode }], wholeLocation? }.
+ */
+async function deleteRackItemsAsync(body, user) {
+    const req = parseDeleteRequest(body);
+    const createdBy = userName(user);
+    const deleted = [];
+    const failed = [];
+
+    for (const loc of req.locations) {
+        const fail = (itemCode, code, message) => failed.push({
+            warehouseCode: loc.warehouseCode, locationCode: loc.locationCode, itemCode, code, message
+        });
+        try {
+            const result = await sequelize.transaction(async (transaction) => {
+                await repository.lockRack(transaction, loc.warehouseCode, loc.locationCode);
+                const stock = await repository.lockRackLocationStock(transaction, loc.warehouseCode, loc.locationCode);
+                const targets = req.wholeLocation ? stock : stock.filter(r => loc.itemCodes.has(readString(r.ItemCode).toUpperCase()));
+                const missing = req.wholeLocation ? [] : [...loc.itemCodes].filter(code => !stock.some(r => sameCode(r.ItemCode, code)));
+                if (targets.length === 0) return { header: null, lines: [], missing };
+
+                const header = await repository.insertTransaction(transaction, {
+                    transactionType: 'DELETE',
+                    locationCode: targets[0].LocationCode,
+                    warehouseCode: targets[0].WarehouseCode,
+                    totalLines: targets.length,
+                    totalQty: sumQty(targets.map(r => toQty(r.Quantity))),
+                    deviceId: DELETE_DEVICE_ID,
+                    createdBy
+                });
+
+                const lines = [];
+                for (let i = 0; i < targets.length; i++) {
+                    const row = targets[i];
+                    const qty = toQty(row.Quantity);
+                    await repository.setRackStockQty(transaction, row.RackInventoryID, { quantity: 0, itemGroup: null, updatedBy: createdBy });
+                    await repository.insertTransactionDetail(transaction, {
+                        rackTransactionId: header.RackTransactionID, lineNum: i + 1, rackInventoryId: row.RackInventoryID,
+                        itemCode: row.ItemCode, itemGroup: row.ItemGroup, qty, qtyBefore: qty, qtyAfter: 0
+                    });
+                    const labelledPieces = await repository.releaseStoredTags(transaction, {
+                        warehouseCode: row.WarehouseCode, locationCode: row.LocationCode, itemCode: row.ItemCode,
+                        transactionId: header.RackTransactionID, updatedBy: createdBy
+                    });
+                    lines.push({ itemCode: row.ItemCode, qty, labelledPieces });
+                }
+                return { header, lines, missing };
+            });
+
+            for (const line of result.lines) {
+                deleted.push({
+                    warehouseCode: loc.warehouseCode, locationCode: loc.locationCode, ...line,
+                    transactionNo: result.header.TransactionNo
+                });
+            }
+            for (const itemCode of result.missing) {
+                fail(itemCode, 'ITEM_NOT_IN_RACK', `Item ${itemCode} has no stock in location ${loc.locationCode}.`);
+            }
+            if (req.wholeLocation && result.lines.length === 0) {
+                fail(null, 'RACK_EMPTY', `Location ${loc.locationCode} has no stock to delete.`);
+            }
+        } catch (error) {
+            if (!(error instanceof RackError)) console.error(`Rack inventory delete failed for ${loc.warehouseCode} / ${loc.locationCode}:`, error);
+            const message = error instanceof RackError ? error.message : 'Something went wrong.';
+            const codes = req.wholeLocation || loc.itemCodes.size === 0 ? [null] : [...loc.itemCodes];
+            codes.forEach(code => fail(code, error.code || 'INTERNAL_ERROR', message));
+        }
+    }
+
+    return { requested: req.locations.length, wholeLocation: req.wholeLocation, deleted, failed, deletedBy: createdBy };
+}
+
 module.exports = {
     RackError,
+    deleteRackItemsAsync,
     parseItemScan,
     getWarehousesAsync,
     scanRackAsync,

@@ -372,38 +372,90 @@ async function deleteBoxAsync({ boxNumber, whsCode }, user) {
     const trimmedWhsCode = String(whsCode).trim();
 
     return sequelize.transaction(async (transaction) => {
-        // Same lock pallet mapping takes before mapping a box — serialises delete vs. map.
-        const box = await repository.lockLatestBoxByNumber(transaction, trimmedBoxNumber);
-        if (!box) {
-            throw new PreBinningError('BOX_NOT_FOUND', `Box ${trimmedBoxNumber} was not found.`);
-        }
-        if (box.WarehouseCode !== trimmedWhsCode) {
-            throw new PreBinningError('BOX_WAREHOUSE_MISMATCH', `Box ${trimmedBoxNumber} belongs to warehouse ${box.WarehouseCode}.`);
-        }
-
-        const mapping = await repository.findPalletMappingForBox(transaction, trimmedBoxNumber);
-        if (mapping) {
-            throw new PreBinningError('BOX_ALREADY_MAPPED', `Box ${trimmedBoxNumber} is already mapped to pallet ${mapping.PalletID} and cannot be deleted.`);
-        }
-
-        if (box.Status === 'COMPLETED') {
-            const keys = await repository.getBinCompleteKeysForBox(transaction, trimmedWhsCode, trimmedBoxNumber);
-            await repository.deleteBinCompleteRowsForBox(transaction, trimmedWhsCode, trimmedBoxNumber);
-            for (const key of keys) {
-                await repository.syncBinningQty(transaction, key.GRNNo, key.ItemCode);
-            }
-        }
-
-        await repository.deleteBoxWithItems(transaction, box.PreBinBoxID);
-
-        return {
-            boxNumber: trimmedBoxNumber,
-            whsCode: trimmedWhsCode,
-            previousStatus: box.Status,
-            totalQty: Number(box.TotalQty),
-            deletedBy: user && user.UserName
-        };
+        const result = await deleteBoxInTransaction(transaction, trimmedBoxNumber, trimmedWhsCode);
+        return { ...result, deletedBy: user && user.UserName };
     });
+}
+
+/**
+ * Core of deleteBoxAsync, run inside the caller's transaction so Pallet Mapping can remove a box's
+ * mapping and its pre-binning data atomically. whsCode is optional: when omitted the box's own
+ * warehouse is used. Still refuses a box that is mapped to a pallet (as seen inside this transaction).
+ */
+async function deleteBoxInTransaction(transaction, boxNumber, whsCode) {
+    // Same lock pallet mapping takes before mapping a box — serialises delete vs. map.
+    const box = await repository.lockLatestBoxByNumber(transaction, boxNumber);
+    if (!box) {
+        throw new PreBinningError('BOX_NOT_FOUND', `Box ${boxNumber} was not found.`);
+    }
+    const effectiveWhsCode = isBlank(whsCode) ? box.WarehouseCode : whsCode;
+    if (box.WarehouseCode !== effectiveWhsCode) {
+        throw new PreBinningError('BOX_WAREHOUSE_MISMATCH', `Box ${boxNumber} belongs to warehouse ${box.WarehouseCode}.`);
+    }
+
+    const mapping = await repository.findPalletMappingForBox(transaction, boxNumber);
+    if (mapping) {
+        throw new PreBinningError('BOX_ALREADY_MAPPED', `Box ${boxNumber} is already mapped to pallet ${mapping.PalletID} and cannot be deleted.`);
+    }
+
+    if (box.Status === 'COMPLETED') {
+        const keys = await repository.getBinCompleteKeysForBox(transaction, effectiveWhsCode, boxNumber);
+        await repository.deleteBinCompleteRowsForBox(transaction, effectiveWhsCode, boxNumber);
+        for (const key of keys) {
+            await repository.syncBinningQty(transaction, key.GRNNo, key.ItemCode);
+        }
+    }
+
+    await repository.deleteBoxWithItems(transaction, box.PreBinBoxID);
+
+    return {
+        boxNumber,
+        whsCode: effectiveWhsCode,
+        previousStatus: box.Status,
+        totalQty: Number(box.TotalQty)
+    };
+}
+
+const MAX_BULK_DELETE = 500;
+
+/**
+ * Web Pre-Binning Report multi-select delete. Each box is deleted in its own transaction (same rules
+ * as deleteBoxAsync), so one refused box (e.g. already mapped to a pallet) does not block the rest.
+ * Body: { boxes: [{ boxNumber, whsCode }] }. Returns per-box results.
+ */
+async function bulkDeleteBoxesAsync(rawRequest, user) {
+    const list = rawRequest && Array.isArray(rawRequest.boxes) ? rawRequest.boxes : [];
+    const seen = new Set();
+    const boxes = [];
+    for (const entry of list) {
+        const boxNumber = entry && String(entry.boxNumber || '').trim();
+        const whsCode = entry && String(entry.whsCode || '').trim();
+        if (!boxNumber) continue;
+        const key = `${whsCode}|${boxNumber}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        boxes.push({ boxNumber, whsCode });
+    }
+    if (boxes.length === 0) {
+        throw new PreBinningError('MISSING_FIELDS', 'Select at least one box to delete.');
+    }
+    if (boxes.length > MAX_BULK_DELETE) {
+        throw new PreBinningError('TOO_MANY_BOXES', `At most ${MAX_BULK_DELETE} boxes can be deleted at once.`);
+    }
+
+    const deleted = [];
+    const failed = [];
+    for (const { boxNumber, whsCode } of boxes) {
+        try {
+            const result = await sequelize.transaction((transaction) => deleteBoxInTransaction(transaction, boxNumber, whsCode));
+            deleted.push(result);
+        } catch (error) {
+            if (!(error instanceof PreBinningError)) console.error(`PreBinning bulk delete failed for box ${boxNumber}:`, error);
+            failed.push({ boxNumber, whsCode, code: error.code || 'INTERNAL_ERROR', message: error instanceof PreBinningError ? error.message : 'Something went wrong.' });
+        }
+    }
+
+    return { requested: boxes.length, deleted, failed, deletedBy: user && user.UserName };
 }
 
 module.exports = {
@@ -416,5 +468,7 @@ module.exports = {
     scanItemAsync,
     getBoxItemsAsync,
     completeBoxAsync,
-    deleteBoxAsync
+    deleteBoxAsync,
+    deleteBoxInTransaction,
+    bulkDeleteBoxesAsync
 };

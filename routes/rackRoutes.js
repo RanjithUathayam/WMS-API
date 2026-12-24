@@ -10,5 +10,7 @@ router.post('/rackitem', rackController.scanItem);
 router.post('/racksave', rackController.save);
 router.get('/rackhistory', rackController.listHistory);
 router.get('/rackhistory/:transactionId', rackController.getHistory);
+// Web Rack Inventory: delete items (selected items, or all items) of a rack location.
+router.post('/rackinventorydelete', rackController.deleteInventory);
 
 module.exports = router;

@@ -14,7 +14,8 @@ const ERROR_STATUS = {
     BOX_HAS_STOCK_ACTIVITY: 409,
     SAME_PALLET: 409,
     TARGET_PALLET_CLOSED: 409,
-    WAREHOUSE_MISMATCH: 409
+    WAREHOUSE_MISMATCH: 409,
+    TOO_MANY_BOXES: 400
 };
 
 function handleError(res, error) {
@@ -83,7 +84,22 @@ const changeBoxPallet = async (req, res) => {
     }
 };
 
+/** Web Pallet Mapping Report: multi-select delete (mapping + pre-binning). 200 with per-box results. */
+const bulkDeleteBoxes = async (req, res) => {
+    try {
+        const data = await service.bulkDeleteBoxesAsync(req.body, req.user);
+        return res.status(200).json({
+            success: data.deleted.length > 0,
+            message: `${data.deleted.length} of ${data.requested} box(es) deleted.`,
+            data
+        });
+    } catch (error) {
+        return handleError(res, error);
+    }
+};
+
 module.exports = {
+    bulkDeleteBoxes,
     deleteBoxMapping,
     changeBoxPallet,
     validatePallet,

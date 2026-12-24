@@ -425,3 +425,93 @@ describe('label identity = ItemType + GRNNo + UniqueNumber', () => {
             .rejects.toMatchObject({ code: 'ITEM_NOT_IN_RACK' });
     });
 });
+
+describe('deleteRackItemsAsync (web Rack Inventory delete)', () => {
+    const STOCK = [
+        { RackInventoryID: 11, WarehouseCode: 'WH1', LocationCode: 'WH1-A-005', ItemCode: 'ITM-1', ItemGroup: 'GRP', Quantity: 5 },
+        { RackInventoryID: 12, WarehouseCode: 'WH1', LocationCode: 'WH1-A-005', ItemCode: 'ITM-2', ItemGroup: 'GRP', Quantity: 3 }
+    ];
+
+    beforeEach(() => {
+        repository.lockRackLocationStock.mockResolvedValue(STOCK);
+        repository.releaseStoredTags.mockResolvedValue(2);
+        repository.setRackStockQty.mockResolvedValue(undefined);
+        repository.insertTransactionDetail.mockResolvedValue(undefined);
+    });
+
+    test('deletes only the selected item, zeroes its qty, releases its tags and logs a DELETE transaction', async () => {
+        const result = await service.deleteRackItemsAsync({
+            items: [{ warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'itm-1' }]
+        }, { UserName: 'u1' });
+
+        expect(repository.lockRack).toHaveBeenCalledWith(expect.anything(), 'WH1', 'WH1-A-005');
+        expect(repository.insertTransaction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            transactionType: 'DELETE', totalLines: 1, totalQty: 5, createdBy: 'u1'
+        }));
+        expect(repository.setRackStockQty).toHaveBeenCalledTimes(1);
+        expect(repository.setRackStockQty).toHaveBeenCalledWith(expect.anything(), 11, expect.objectContaining({ quantity: 0 }));
+        expect(repository.insertTransactionDetail).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            rackInventoryId: 11, qty: 5, qtyBefore: 5, qtyAfter: 0
+        }));
+        expect(repository.releaseStoredTags).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ itemCode: 'ITM-1', transactionId: 900 }));
+        expect(result.deleted).toEqual([expect.objectContaining({ itemCode: 'ITM-1', qty: 5, labelledPieces: 2 })]);
+        expect(result.failed).toEqual([]);
+    });
+
+    test('wholeLocation deletes every item in the location in one transaction', async () => {
+        const result = await service.deleteRackItemsAsync({
+            wholeLocation: true, items: [{ warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'ITM-1' }]
+        }, { UserName: 'u1' });
+
+        expect(repository.insertTransaction).toHaveBeenCalledTimes(1);
+        expect(repository.insertTransaction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ totalLines: 2, totalQty: 8 }));
+        expect(repository.setRackStockQty).toHaveBeenCalledTimes(2);
+        expect(result.deleted.map(d => d.itemCode)).toEqual(['ITM-1', 'ITM-2']);
+    });
+
+    test('an item no longer in the location is reported as failed, the rest still deleted', async () => {
+        const result = await service.deleteRackItemsAsync({
+            items: [
+                { warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'ITM-2' },
+                { warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'ITM-9' }
+            ]
+        }, { UserName: 'u1' });
+
+        expect(result.deleted.map(d => d.itemCode)).toEqual(['ITM-2']);
+        expect(result.failed).toEqual([expect.objectContaining({ itemCode: 'ITM-9', code: 'ITEM_NOT_IN_RACK' })]);
+    });
+
+    test('no transaction is written when nothing matches', async () => {
+        repository.lockRackLocationStock.mockResolvedValue([]);
+        const result = await service.deleteRackItemsAsync({
+            wholeLocation: true, items: [{ warehouseCode: 'WH1', locationCode: 'WH1-A-006' }]
+        }, { UserName: 'u1' });
+
+        expect(repository.insertTransaction).not.toHaveBeenCalled();
+        expect(result.deleted).toEqual([]);
+        expect(result.failed).toEqual([expect.objectContaining({ locationCode: 'WH1-A-006', code: 'RACK_EMPTY' })]);
+    });
+
+    test('one failing location does not block another', async () => {
+        repository.lockRack.mockImplementation(async (tx, whs, rack) => {
+            if (rack === 'BAD') throw new Error('lock timeout');
+        });
+        const result = await service.deleteRackItemsAsync({
+            items: [
+                { warehouseCode: 'WH1', locationCode: 'BAD', itemCode: 'ITM-1' },
+                { warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'ITM-1' }
+            ]
+        }, { UserName: 'u1' });
+
+        expect(result.failed).toEqual([expect.objectContaining({ locationCode: 'BAD', itemCode: 'ITM-1', code: 'INTERNAL_ERROR' })]);
+        expect(result.deleted).toEqual([expect.objectContaining({ locationCode: 'WH1-A-005', itemCode: 'ITM-1' })]);
+    });
+
+    test('validates the request', async () => {
+        await expect(service.deleteRackItemsAsync({ items: [] })).rejects.toMatchObject({ code: 'MISSING_FIELDS' });
+        await expect(service.deleteRackItemsAsync({ items: [{ warehouseCode: 'WH1', locationCode: 'L1' }] }))
+            .rejects.toMatchObject({ code: 'MISSING_FIELDS' });
+        const many = Array.from({ length: 501 }, (_, i) => ({ warehouseCode: 'WH1', locationCode: 'L1', itemCode: 'I' + i }));
+        await expect(service.deleteRackItemsAsync({ items: many })).rejects.toMatchObject({ code: 'TOO_MANY_LINES' });
+    });
+});
