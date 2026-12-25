@@ -20,7 +20,9 @@ async function getWarehouses() {
             t0.WhsCode AS whsCode,
             t0.WhsName AS whsName
         FROM [BBLive].[dbo].OWHS t0
-        --WHERE t0.WhsName LIKE '%THINDAL%'
+        WHERE 
+            t0.WhsName LIKE '%THINDAL%'
+            OR t0.WhsName LIKE '%Attayampalayam%'
         ORDER BY t0.WhsName
     `, {
         type: QueryTypes.SELECT
