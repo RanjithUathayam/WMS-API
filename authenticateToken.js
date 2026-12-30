@@ -135,6 +135,13 @@ const authenticateToken = async (req, res, next) => {
     { endpoint: '/picklist',pattern:'picking_creates', moduleName: 'Pick List', type:'add' },
     { endpoint: '/stock-transfer-requests',pattern:'picking_creates', moduleName: 'Pick List Stock Transfer Requests', type:'List' },
 
+    // Stock Transfer: SAP -> ASRS -> Dispatch Warehouse (routes/stockTransferRoutes.js, mounted at /api/stock-transfer).
+    // Own literal first segments; only the mismatch decision needs the manager right.
+    { endpoint: '/st-warehouses',pattern:'stockTransfer_creates', moduleName: 'Stock Transfer Warehouses', type:'List' },
+    { endpoint: '/st-documents',pattern:'stockTransfer_creates', moduleName: 'Stock Transfer Documents', type:'List' },
+    { endpoint: '/st-transfers',pattern:'stockTransfer_creates', moduleName: 'Stock Transfer', type:'add' },
+    { endpoint: '/st-approvals',pattern:'stockTransfer_approve', moduleName: 'Stock Transfer Mismatch Approval', type:'update' },
+
     // Rack Management (routes/rackRoutes.js, mounted at /api/rack). Every route has its own literal
     // first segment (none collide with an existing entry): scans + history are reads, /racksave is
     // the only call that changes inventory.

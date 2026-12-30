@@ -547,6 +547,37 @@ Reservation rule: a Pick List line reserves its `RequestedQty` (not the full-box
 
 Error codes: `MISSING_FIELDS`, `INVALID_DOCUMENT`, `TOO_MANY_DOCUMENTS`, `INVALID_PICK_QTY`, `PARTIAL_BOX_NOT_ALLOWED` (400); `DOCUMENT_NOT_FOUND`, `PICKLIST_NOT_FOUND`, `PALLET_NOT_FOUND`, `BOX_NOT_FOUND`, `ITEM_NOT_FOUND` (404); `DOCUMENT_CLOSED`, `NO_OPEN_LINES`, `DUPLICATE_PICKLIST`, `PICKLIST_BUSY`, `PICKLIST_CLOSED`, `PICKLIST_CANCELLED`, `PICKLIST_PROCESSING`, `PALLET_NOT_AVAILABLE`, `PALLET_NOT_APPLICABLE`, `BOX_NOT_IN_PALLET`, `BOX_NOT_APPLICABLE`, `ITEM_NOT_IN_PICKLIST`, `LINE_ALREADY_PICKED`, `PICK_QTY_EXCEEDS_REMAINING`, `WAREHOUSE_MISMATCH`, `LOCATION_MISMATCH`, `INSUFFICIENT_STOCK`, `BOX_ALREADY_PICKED`, `BOX_HAS_UNLISTED_ITEMS`, `BOX_PARTIALLY_ALLOCATED`, `BOX_QTY_CHANGED`, `ITEM_NOT_IN_BOX`, `PICKING_INCOMPLETE` (`data.pendingLines`), `PICK_AUDIT_MISMATCH`, `DC_NOT_ALLOWED` (409); `DC_GENERATION_FAILED`, `PICK_UPDATE_FAILED` (500); `SAP_STOCK_TRANSFER_FAILED` (502).
 
+### 4.16b Stock Transfer (SAP → ASRS → Dispatch Warehouse) — mount `/api/stock-transfer`
+
+`routes/stockTransferRoutes.js` → `controller/stockTransferController.js` → `service/stockTransferService.js`. Tables: `sql/StockTransfer_Schema.sql`. Envelope: `{ success, message, data }`, errors `{ success: false, message, errorCode, data }`.
+
+Rights: `stockTransfer_creates` for everything, `stockTransfer_approve` for `/st-approvals`.
+
+Status: `SCANNING → VERIFIED → DC_CREATED → READY → DISPATCHED → RECEIVED → CLOSED`. On a mismatch: `SCANNING → MISMATCH → PENDING_APPROVAL → VERIFIED` (approved) or `→ SCANNING` (rejected).
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| GET | `/st-warehouses` | | `[{ whsCode, whsName }]` |
+| GET | `/st-documents` | `fromWarehouse, toWarehouse` | SAP documents with lines, plus `blockedBy` (unapproved mismatches) |
+| GET | `/st-transfers` | `status?, limit?` | Register |
+| POST | `/st-transfers` | `docEntry, fromWarehouse, toWarehouse` | Starts or resumes; `ST_BLOCKED` while a mismatch is open for the From Warehouse |
+| GET | `/st-transfers/:id` | | Header, items, lines, boxes, approvals, log, reasons |
+| POST | `/st-transfers/:id/box` | `boxNumber` | One open box at a time |
+| POST | `/st-transfers/:id/item` | `boxNumber, itemQr` | QR `ITEMCODE\|TYPE\|GRN NO\|ITEMGROUP\|UNIQUE NUMBER\|QTY` |
+| POST | `/st-transfers/:id/box-complete` | `boxNumber` | |
+| POST | `/st-transfers/:id/box-remove` | `boxNumber` | While `SCANNING`; deletes its scans |
+| POST | `/st-transfers/:id/check` | | `{ matched, mismatches }` |
+| POST | `/st-transfers/:id/resume` | | `MISMATCH` back to `SCANNING`; the block stays |
+| POST | `/st-transfers/:id/approval-request` | `reasonCode, remarks` | Both required |
+| POST | `/st-approvals/:id` | `decision, remarks` | `APPROVED` or `REJECTED`; remarks required to reject |
+| POST | `/st-transfers/:id/documents` | `dispatchWarehouse` | Generates the DC, then posts SAP `/StockTransfers` for the scanned qty (`Reference2` = ST number; the stock moves in SAP here). Returns `{ dcNumber, dispatchWarehouse, sapTransferDocNum }`; `SAP_STOCK_TRANSFER_FAILED` leaves it in `DC_CREATED`, call again to retry |
+| POST | `/st-transfers/:id/dispatch` | | Records the box count |
+| POST | `/st-transfers/:id/receive-box` | `boxNumber` | Returns the box contents and the running count |
+| POST | `/st-transfers/:id/receipt-complete` | | `BOX_COUNT_MISMATCH` with `data.missingBoxes` until all are received; writes the boxes to Pre-Binning |
+| POST | `/st-transfers/:id/putaway` | `palletId, locationCode, boxNumbers?` | All pending boxes by default; closes the transfer after the last box |
+
+Environment (all optional): `ST_SOURCE` = `TRANSFER` (default, posted transfers `OWTR`) or `REQUEST` (open requests `OWTQ`); `ST_COMPARE_QTY` = `REQUESTED` (default) or `PENDING`; `ST_START_DATE` = `YYYYMMDD` (default `20261201`). Posting the Stock Transfer needs the `SAP_B1_*` Service Layer settings.
+
 ### 4.17 Reports — Picking History (addition to §4.5... see `/api/reports` mount above)
 
 #### `GET /api/reports/picking`

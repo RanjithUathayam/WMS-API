@@ -230,7 +230,7 @@ function buildStockTransferPayload(header, details, { linkBaseDocument, baseType
  * Posting
  * ---------------------------------------------------------------------------------------------- */
 
-/** Looks up a transfer already posted for this Pick List (Reference2 = PickListNumber). */
+/** Looks up a transfer already posted with this Reference2 (Pick List number, or ST number of the Stock Transfer screen). */
 async function findExistingStockTransfer(config, pickListNumber) {
     const ref = String(pickListNumber).replace(/'/g, "''");
     const path = `/StockTransfers?$select=DocEntry,DocNum,Reference2&$filter=${encodeURIComponent(`Reference2 eq '${ref}'`)}&$orderby=DocEntry`;
@@ -310,6 +310,29 @@ async function postStockTransferForPickList(pickListId, { user, processingToken 
     return { docEntry, docNum, created: true, payload };
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Stock Transfer to a Dispatch Warehouse — service/stockTransferService.js
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * Posts a ready-made StockTransfers payload, or adopts the transfer already posted with the same Reference2,
+ * so a retry after a timeout or lost response never moves the stock twice.
+ * Returns { docEntry, docNum, created }.
+ */
+async function postStockTransfer(payload) {
+    const config = readConfig();
+    const existing = await findExistingStockTransfer(config, payload.Reference2);
+    if (existing) {
+        return { docEntry: existing.DocEntry, docNum: existing.DocNum, created: false };
+    }
+    const response = await sapRequest(config, 'post', '/StockTransfers', payload);
+    if (response.status !== 201 && response.status !== 200) {
+        throw new SapServiceError('SAP_STOCK_TRANSFER_FAILED', `SAP rejected the Stock Transfer: ${sapErrorMessage(response)}`,
+            response.data && response.data.error);
+    }
+    return { docEntry: response.data.DocEntry, docNum: response.data.DocNum, created: true };
+}
+
 /** Test hook: drop the cached session. */
 function resetSession() {
     session = null;
@@ -322,5 +345,6 @@ module.exports = {
     buildStockTransferPayload,
     findExistingStockTransfer,
     postStockTransferForPickList,
+    postStockTransfer,
     resetSession
 };

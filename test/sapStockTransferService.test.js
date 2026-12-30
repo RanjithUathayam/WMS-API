@@ -163,3 +163,28 @@ describe('postStockTransferForPickList', () => {
             .rejects.toMatchObject({ code: 'PICKLIST_PROCESSING' });
     });
 });
+
+describe('postStockTransfer', () => {
+    const payload = { Reference2: 'ST000001', FromWarehouse: 'A', ToWarehouse: 'B', StockTransferLines: [] };
+
+    test('looks the reference up first, then posts to /StockTransfers', async () => {
+        client.request
+            .mockResolvedValueOnce({ status: 200, data: { value: [] } })
+            .mockResolvedValueOnce({ status: 201, data: { DocEntry: 7, DocNum: 70 } });
+        await expect(sap.postStockTransfer(payload)).resolves.toEqual({ docEntry: 7, docNum: 70, created: true });
+        expect(client.request.mock.calls[1][0]).toMatchObject({ method: 'post', url: '/StockTransfers', data: payload });
+    });
+
+    test('adopts an existing transfer instead of posting a second one', async () => {
+        client.request.mockResolvedValueOnce({ status: 200, data: { value: [{ DocEntry: 7, DocNum: 70 }] } });
+        await expect(sap.postStockTransfer(payload)).resolves.toEqual({ docEntry: 7, docNum: 70, created: false });
+        expect(client.request).toHaveBeenCalledTimes(1);
+    });
+
+    test('surfaces the SAP error', async () => {
+        client.request
+            .mockResolvedValueOnce({ status: 200, data: { value: [] } })
+            .mockResolvedValueOnce({ status: 400, data: { error: { code: -10, message: { value: 'Bad warehouse' } } } });
+        await expect(sap.postStockTransfer(payload)).rejects.toMatchObject({ code: 'SAP_STOCK_TRANSFER_FAILED', message: expect.stringContaining('Bad warehouse') });
+    });
+});

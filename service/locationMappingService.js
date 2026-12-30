@@ -88,6 +88,70 @@ async function validatePalletAsync(rawPalletId) {
 }
 
 /**
+ * Maps one completed pallet to a location and creates its T_INVENTORY rows inside the caller's transaction.
+ * Shared by Complete (below) and Stock Transfer putaway (service/stockTransferService.js).
+ */
+async function mapPalletInTransaction(transaction, { palletId, locationCode, mappedBy }) {
+    const mapping = await palletMappingRepository.lockLatestMappingByPalletId(transaction, palletId);
+    const active = mapping ? await repository.findActiveMappingForPallet(transaction, mapping.PalletMappingID) : null;
+    assertPalletMappable(mapping, palletId, active && active.LocationCode);
+
+    const items = await inventoryRepository.getItemBreakdownForBoxes(transaction, mapping.PalletMappingID);
+    if (items.length === 0) {
+        throw new LocationMappingError('PALLET_HAS_NO_BOXES', `Pallet ${palletId} has no boxes/items to put away.`, palletId);
+    }
+    if (items.some(i => isBlank(i.WarehouseCode))) {
+        throw new LocationMappingError('PALLET_WAREHOUSE_UNKNOWN', `Pallet ${palletId} has a box with no warehouse.`, palletId);
+    }
+    const warehouses = [...new Set(items.map(i => i.WarehouseCode))];
+    if (warehouses.length > 1) {
+        throw new LocationMappingError('PALLET_MIXED_WAREHOUSE', `Pallet ${palletId} holds boxes of more than one warehouse (${warehouses.join(', ')}).`, palletId);
+    }
+    const warehouseCode = warehouses[0];
+
+    let inserted;
+    try {
+        inserted = await repository.insertLocationMapping(transaction, {
+            locationCode,
+            warehouseCode,
+            palletMappingId: mapping.PalletMappingID,
+            palletId: mapping.PalletID || palletId,
+            mappedBy
+        });
+    } catch (error) {
+        if (error.code === 'PALLET_ALREADY_MAPPED') {
+            throw new LocationMappingError(error.code, error.message, palletId);
+        }
+        throw error;
+    }
+
+    for (const item of items) {
+        await inventoryRepository.upsertInventoryRow(transaction, {
+            warehouseCode,
+            locationCode,
+            palletMappingId: mapping.PalletMappingID,
+            palletId: mapping.PalletID || palletId,
+            boxNumber: item.BoxNumber,
+            itemCode: item.ItemCode,
+            itemGroup: item.ItemGroup,
+            quantity: item.Quantity,
+            mappedBy
+        });
+    }
+
+    return {
+        locationMappingId: inserted.LocationMappingID,
+        palletMappingId: mapping.PalletMappingID,
+        palletId: mapping.PalletID || palletId,
+        warehouseCode,
+        boxCount: new Set(items.map(i => i.BoxNumber)).size,
+        itemLineCount: items.length,
+        totalQty: items.reduce((sum, i) => sum + toNumber(i.Quantity), 0),
+        mappedAt: inserted.MappedAt
+    };
+}
+
+/**
  * Complete: maps every scanned pallet to the scanned location and creates its T_INVENTORY rows, in
  * one transaction — if any pallet fails, nothing is saved and the error names that pallet.
  * Pallets are locked in sorted order so two concurrent Completes sharing pallets can't deadlock.
@@ -115,63 +179,7 @@ async function completeLocationMappingAsync(rawRequest, user) {
     const mappedPallets = await sequelize.transaction(async (transaction) => {
         const results = [];
         for (const palletId of lockOrder) {
-            const mapping = await palletMappingRepository.lockLatestMappingByPalletId(transaction, palletId);
-            const active = mapping ? await repository.findActiveMappingForPallet(transaction, mapping.PalletMappingID) : null;
-            assertPalletMappable(mapping, palletId, active && active.LocationCode);
-
-            const items = await inventoryRepository.getItemBreakdownForBoxes(transaction, mapping.PalletMappingID);
-            if (items.length === 0) {
-                throw new LocationMappingError('PALLET_HAS_NO_BOXES', `Pallet ${palletId} has no boxes/items to put away.`, palletId);
-            }
-            if (items.some(i => isBlank(i.WarehouseCode))) {
-                throw new LocationMappingError('PALLET_WAREHOUSE_UNKNOWN', `Pallet ${palletId} has a box with no warehouse.`, palletId);
-            }
-            const warehouses = [...new Set(items.map(i => i.WarehouseCode))];
-            if (warehouses.length > 1) {
-                throw new LocationMappingError('PALLET_MIXED_WAREHOUSE', `Pallet ${palletId} holds boxes of more than one warehouse (${warehouses.join(', ')}).`, palletId);
-            }
-            const warehouseCode = warehouses[0];
-
-            let inserted;
-            try {
-                inserted = await repository.insertLocationMapping(transaction, {
-                    locationCode,
-                    warehouseCode,
-                    palletMappingId: mapping.PalletMappingID,
-                    palletId: mapping.PalletID || palletId,
-                    mappedBy
-                });
-            } catch (error) {
-                if (error.code === 'PALLET_ALREADY_MAPPED') {
-                    throw new LocationMappingError(error.code, error.message, palletId);
-                }
-                throw error;
-            }
-
-            for (const item of items) {
-                await inventoryRepository.upsertInventoryRow(transaction, {
-                    warehouseCode,
-                    locationCode,
-                    palletMappingId: mapping.PalletMappingID,
-                    palletId: mapping.PalletID || palletId,
-                    boxNumber: item.BoxNumber,
-                    itemCode: item.ItemCode,
-                    itemGroup: item.ItemGroup,
-                    quantity: item.Quantity,
-                    mappedBy
-                });
-            }
-
-            results.push({
-                locationMappingId: inserted.LocationMappingID,
-                palletMappingId: mapping.PalletMappingID,
-                palletId: mapping.PalletID || palletId,
-                warehouseCode,
-                boxCount: new Set(items.map(i => i.BoxNumber)).size,
-                itemLineCount: items.length,
-                totalQty: items.reduce((sum, i) => sum + toNumber(i.Quantity), 0),
-                mappedAt: inserted.MappedAt
-            });
+            results.push(await mapPalletInTransaction(transaction, { palletId, locationCode, mappedBy }));
         }
         return results;
     });
@@ -193,5 +201,6 @@ async function completeLocationMappingAsync(rawRequest, user) {
 module.exports = {
     LocationMappingError,
     validatePalletAsync,
+    mapPalletInTransaction,
     completeLocationMappingAsync
 };
