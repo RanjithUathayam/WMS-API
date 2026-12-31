@@ -176,7 +176,7 @@ async function inventoryList(req, res) {
                         ORDER BY Inv.ItemCode ASC`;
         }
         let totalCount = 0;
-        console.log("cntQry", cntQry)
+     
         if(type == 'Inventory'){
             totalCount = await sequelize.query(cntQry, { type: sequelize.QueryTypes.SELECT });
         }

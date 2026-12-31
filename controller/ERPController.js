@@ -2,45 +2,9 @@ const PreBinning = require('../models/ERP_API/PreBinning')
 const { sequelize, sequelize2 } = require('../config/database');
 const MasterPart = require('../models/master/MasterPart')
 const { TableHints } = require('sequelize');
-const axios = require('axios');
+const { pushATTMPreBinning } = require('../service/attmService');
 
 const GRN_UNITS = ['ATTM', 'Thindal'];
-const ATTM_PREBINNING_URL = process.env.ATTM_PREBINNING_URL || 'http://10.0.210.6:8080/WMS_API/api/ERP/createERPPreBinning';
-
-// ATTM unit: pre-binning is created on the ATTM server through its createERPPreBinning API
-const pushATTMPreBinning = async (dataList) => {
-    const token = process.env.ATTM_API_TOKEN;
-    if (!token) {
-        return { status: 0, message: 'ATTM_API_TOKEN is not configured on the server', data: [] };
-    }
-
-    try
-    {
-        const response = await axios.post(ATTM_PREBINNING_URL, {
-            ProcessType: 'addPreBinning',
-            data: dataList.map((item) => ({ ...item, Quantity: String(item.Quantity) }))
-        }, {
-            headers: { 'authenticatetoken': token, 'Content-Type': 'application/json' },
-            timeout: 40000,
-            validateStatus: () => true
-        });
-
-        const body = response.data || {};
-        if (response.status === 200 && body.status === 1) {
-            return { status: 1, Reason: body.Reason || body.message || 'ATTM PreBinning created successfully', data: [] };
-        }
-
-        return {
-            status: 0,
-            message: body.message || body.Reason || `ATTM PreBinning API failed (HTTP ${response.status})`,
-            data: body.data || []
-        };
-    }
-    catch (error)
-    {
-        return { status: 0, message: `ATTM PreBinning API error: ${error.message}`, data: [] };
-    }
-};
 
 const processERPPreBinningData = async (dataList, userName) => {
     const seen = new Map();
@@ -49,9 +13,12 @@ const processERPPreBinningData = async (dataList, userName) => {
 
     for (const itemData of dataList) {
         const key = `${itemData.GRNNo}-${itemData.ItemCode}`;
-        if (seen.has(key)) {
+        if (seen.has(key)) 
+        {
             duplicateData.push({ GRNNo: itemData.GRNNo, ItemCode: itemData.ItemCode });
-        } else {
+        } 
+        else 
+        {
             data.push(itemData);
             seen.set(key, true);
         }
@@ -187,7 +154,7 @@ const createGRNPushingTransaction = async (req, res) => {
                 transaction: dbTransaction
             }
         );
-
+        
         const selectedHeader = headerRows.find((row) => String(row.DocEntry) === String(docEntry));
 
         if (!selectedHeader) {

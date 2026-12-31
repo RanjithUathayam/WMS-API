@@ -249,7 +249,7 @@ Only the "GRN Pushing" flow exists (again, contrary to the large `moduleNotCheck
 |---|---|---|---|
 | POST | `/api/ERP/getGRNPushingList` | `{ type? = 'Binning' }` | Runs `EXEC [dbo].[@ASRS_Transaction] @type=:type` against a **second database connection** (`sequelize2`). |
 | POST | `/api/ERP/getGRNPushingDetails` | `{ docEntry (required), type?, process?, status? }` | Runs `EXEC [dbo].[@ASRS_Transaction_Details]`. `docEntry` required — `400`-equivalent (`202`) if missing. |
-| POST | `/api/ERP/createGRNPushingTransaction` | `{ docEntry (required), type?, process?, status? }` | Multi-step: re-fetches header+detail via the two procs above (in a `sequelize2` transaction), inserts `Tran_TransHeader`/`Tran_TransDetails` rows, then creates matching `PreBinning` rows (dedupes by `GRNNo+ItemCode`, skips items not found in `MasterPart`), then updates the header's status. Returns `headerId` and any per-row failures in `data`. |
+| POST | `/api/ERP/createGRNPushingTransaction` | `{ docEntry (required), type?, process?, status? }` | Multi-step: re-fetches header+detail via the two procs above (in a `sequelize2` transaction), inserts `Tran_TransHeader`/`Tran_TransDetails` rows, then creates matching `PreBinning` rows (dedupes by `GRNNo+ItemCode`, skips items not found in `MasterPart`), then updates the header's status. Returns `headerId` and any per-row failures in `data`. `unit` (`ATTM` or `Thindal`) is required; for `ATTM`, pre-binning is created on the ATTM server by `service/attmService.js`, which logs in through its `ERPLogin` and renews the token automatically (settings: git-ignored `config/attm.js`, or `ATTM_API_URL`/`ATTM_API_USERNAME`/`ATTM_API_PASSWORD`). |
 
 ---
 
