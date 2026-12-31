@@ -194,8 +194,8 @@ const createGRNPushingTransaction = async (req, res) => {
             )
         `, {
             replacements: {
-                transType: type,
-                process,
+                transType: 'addPreBinning',
+                process: 'Binning',
                 docType: selectedHeader.Type || process,
                 docNum: selectedHeader.DocNum || '',
                 docEntry: String(selectedHeader.DocEntry || docEntry),
@@ -286,7 +286,7 @@ const createGRNPushingTransaction = async (req, res) => {
         `, {
             replacements: {
                 headerId,
-                status: preBinningResult.status === 1 ? 'Success' : 'Failed',
+                status: preBinningResult.status === 1 ? 'OK' : 'Failed',
                 sapStatus: preBinningResult.status === 1
                     ? preBinningResult.Reason
                     : (preBinningResult.message || 'PreBinning failed'),
