@@ -12,5 +12,7 @@ router.get('/rackhistory', rackController.listHistory);
 router.get('/rackhistory/:transactionId', rackController.getHistory);
 // Web Rack Inventory: delete items (selected items, or all items) of a rack location.
 router.post('/rackinventorydelete', rackController.deleteInventory);
+// Web Rack Inventory: correct the quantity of one item in a rack location.
+router.post('/rackinventoryedit', rackController.editInventoryQty);
 
 module.exports = router;

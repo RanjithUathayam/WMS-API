@@ -579,7 +579,7 @@ async function getHistoryAsync(transactionIdRaw) {
  * ============================================================================================== */
 
 const MAX_DELETE_ITEMS = 500;
-const DELETE_DEVICE_ID = 'WEB';
+const WEB_DEVICE_ID = 'WEB';
 
 /** One entry per location: { warehouseCode, locationCode, itemCodes: Set (upper-cased) }. */
 function parseDeleteRequest(body) {
@@ -638,7 +638,7 @@ async function deleteRackItemsAsync(body, user) {
                     warehouseCode: targets[0].WarehouseCode,
                     totalLines: targets.length,
                     totalQty: sumQty(targets.map(r => toQty(r.Quantity))),
-                    deviceId: DELETE_DEVICE_ID,
+                    deviceId: WEB_DEVICE_ID,
                     createdBy
                 });
 
@@ -683,9 +683,66 @@ async function deleteRackItemsAsync(body, user) {
     return { requested: req.locations.length, wholeLocation: req.wholeLocation, deleted, failed, deletedBy: createdBy };
 }
 
+/**
+ * Corrects the quantity of one item in one rack location (web Rack Inventory), under the same rack lock Save
+ * uses, and records it as an 'EDIT' rack transaction (RExxxxxxxx). The transaction Qty is the size of the
+ * change; QtyBefore / QtyAfter give its direction. Labelled pieces are not touched. A quantity of 0 is refused:
+ * emptying a location is a delete, which also releases the labels.
+ * currentQty is the quantity the user was looking at; if stock has moved since, the edit is refused
+ * instead of overwriting that movement. Body: { warehouseCode, locationCode, itemCode, currentQty, newQty }.
+ */
+async function editRackItemQtyAsync(body, user) {
+    const warehouseCode = readString(body && (body.warehouseCode || body.whsCode));
+    const locationCode = readString(body && (body.locationCode || body.rackCode));
+    const itemCode = readString(body && body.itemCode);
+    if (isBlank(warehouseCode) || isBlank(locationCode) || isBlank(itemCode)) {
+        throw new RackError('MISSING_FIELDS', 'warehouseCode, locationCode and itemCode are required.');
+    }
+    const currentQty = readQty(body.currentQty, 'Current quantity');
+    const newQty = readQty(body.newQty, 'New quantity');
+    if (newQty === currentQty) {
+        throw new RackError('QTY_UNCHANGED', 'The new quantity is the same as the current quantity.');
+    }
+    const createdBy = userName(user);
+
+    return sequelize.transaction(async (transaction) => {
+        await repository.lockRack(transaction, warehouseCode, locationCode);
+        const row = await repository.lockRackStockRow(transaction, warehouseCode, locationCode, itemCode);
+        const qtyBefore = row ? toQty(row.Quantity) : 0;
+        if (qtyBefore <= 0) {
+            throw new RackError('ITEM_NOT_IN_RACK', `Item ${itemCode} has no stock in location ${locationCode}.`);
+        }
+        if (qtyBefore !== currentQty) {
+            throw new RackError('QTY_CHANGED', `The quantity of ${row.ItemCode} in ${row.LocationCode} is now ${qtyBefore} (it was ${currentQty}). Please check and edit again.`,
+                { currentQty: qtyBefore });
+        }
+
+        const qty = Math.abs(subtractQty(newQty, qtyBefore));
+        const header = await repository.insertTransaction(transaction, {
+            transactionType: 'EDIT',
+            locationCode: row.LocationCode,
+            warehouseCode: row.WarehouseCode,
+            totalLines: 1,
+            totalQty: qty,
+            deviceId: WEB_DEVICE_ID,
+            createdBy
+        });
+        await repository.setRackStockQty(transaction, row.RackInventoryID, { quantity: newQty, itemGroup: null, updatedBy: createdBy });
+        await repository.insertTransactionDetail(transaction, {
+            rackTransactionId: header.RackTransactionID, lineNum: 1, rackInventoryId: row.RackInventoryID,
+            itemCode: row.ItemCode, itemGroup: row.ItemGroup, qty, qtyBefore, qtyAfter: newQty
+        });
+        return {
+            warehouseCode: row.WarehouseCode, locationCode: row.LocationCode, itemCode: row.ItemCode,
+            qtyBefore, qtyAfter: newQty, transactionNo: header.TransactionNo, editedBy: createdBy
+        };
+    });
+}
+
 module.exports = {
     RackError,
     deleteRackItemsAsync,
+    editRackItemQtyAsync,
     parseItemScan,
     getWarehousesAsync,
     scanRackAsync,

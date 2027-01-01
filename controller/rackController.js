@@ -21,6 +21,8 @@ const ERROR_STATUS = {
     ITEM_NOT_IN_RACK: 409,
     INSUFFICIENT_STOCK: 409,
     DUPLICATE_SCAN: 409,
+    QTY_UNCHANGED: 400,
+    QTY_CHANGED: 409,
     TAG_ALREADY_STORED: 409,
     TAG_ALREADY_PICKED: 409
 };
@@ -81,6 +83,10 @@ const deleteInventory = async (req, res) => {
     }
 };
 
+/** Web Rack Inventory: quantity edit of one item in one location. */
+const editInventoryQty = handle(req => service.editRackItemQtyAsync(req.body, req.user),
+    data => `Quantity of ${data.itemCode} in ${data.locationCode} changed from ${data.qtyBefore} to ${data.qtyAfter}.`);
+
 module.exports = {
     getWarehouses,
     scanRack,
@@ -88,5 +94,6 @@ module.exports = {
     save,
     listHistory,
     getHistory,
-    deleteInventory
+    deleteInventory,
+    editInventoryQty
 };

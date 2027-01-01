@@ -515,3 +515,54 @@ describe('deleteRackItemsAsync (web Rack Inventory delete)', () => {
         await expect(service.deleteRackItemsAsync({ items: many })).rejects.toMatchObject({ code: 'TOO_MANY_LINES' });
     });
 });
+
+describe('editRackItemQtyAsync (web Rack Inventory quantity edit)', () => {
+    const ROW = { RackInventoryID: 11, WarehouseCode: 'WH1', LocationCode: 'WH1-A-005', ItemCode: 'ITM-1', ItemGroup: 'GRP', Quantity: 5 };
+    const BODY = { warehouseCode: 'WH1', locationCode: 'WH1-A-005', itemCode: 'ITM-1', currentQty: 5, newQty: 8 };
+
+    beforeEach(() => {
+        repository.lockRack.mockResolvedValue(undefined);
+        repository.lockRackStockRow.mockResolvedValue(ROW);
+        repository.setRackStockQty.mockResolvedValue(undefined);
+        repository.insertTransactionDetail.mockResolvedValue(undefined);
+    });
+
+    test.each([[8, 3], [2, 3], [5.125, 0.125]])('sets the qty to %p and logs an EDIT transaction of %p', async (newQty, change) => {
+        const result = await service.editRackItemQtyAsync({ ...BODY, newQty }, { UserName: 'u1' });
+
+        expect(repository.lockRack).toHaveBeenCalledWith(expect.anything(), 'WH1', 'WH1-A-005');
+        expect(repository.insertTransaction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            transactionType: 'EDIT', totalLines: 1, totalQty: change, createdBy: 'u1'
+        }));
+        expect(repository.setRackStockQty).toHaveBeenCalledWith(expect.anything(), 11, expect.objectContaining({ quantity: newQty, updatedBy: 'u1' }));
+        expect(repository.insertTransactionDetail).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            rackInventoryId: 11, qty: change, qtyBefore: 5, qtyAfter: newQty
+        }));
+        expect(repository.releaseStoredTags).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ itemCode: 'ITM-1', qtyBefore: 5, qtyAfter: newQty });
+    });
+
+    test('refuses when the stock moved since the user loaded it', async () => {
+        repository.lockRackStockRow.mockResolvedValue({ ...ROW, Quantity: 4 });
+        await expect(service.editRackItemQtyAsync(BODY, {})).rejects.toMatchObject({ code: 'QTY_CHANGED', data: { currentQty: 4 } });
+        expect(repository.insertTransaction).not.toHaveBeenCalled();
+        expect(repository.setRackStockQty).not.toHaveBeenCalled();
+    });
+
+    test('refuses an item without stock in the location', async () => {
+        repository.lockRackStockRow.mockResolvedValue(null);
+        await expect(service.editRackItemQtyAsync(BODY, {})).rejects.toMatchObject({ code: 'ITEM_NOT_IN_RACK' });
+        repository.lockRackStockRow.mockResolvedValue({ ...ROW, Quantity: 0 });
+        await expect(service.editRackItemQtyAsync(BODY, {})).rejects.toMatchObject({ code: 'ITEM_NOT_IN_RACK' });
+    });
+
+    test('validates the request', async () => {
+        for (const newQty of [0, -1, '', 'abc', 1.2345]) {
+            await expect(service.editRackItemQtyAsync({ ...BODY, newQty }, {})).rejects.toMatchObject({ code: 'INVALID_QTY' });
+        }
+        await expect(service.editRackItemQtyAsync({ ...BODY, newQty: 5 }, {})).rejects.toMatchObject({ code: 'QTY_UNCHANGED' });
+        await expect(service.editRackItemQtyAsync({ ...BODY, itemCode: '' }, {})).rejects.toMatchObject({ code: 'MISSING_FIELDS' });
+        await expect(service.editRackItemQtyAsync(undefined, {})).rejects.toMatchObject({ code: 'MISSING_FIELDS' });
+        expect(repository.lockRack).not.toHaveBeenCalled();
+    });
+});

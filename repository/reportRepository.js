@@ -582,6 +582,7 @@ async function getRackInventoryReportForExport(filters, { orderBy, maxRows }) {
 // Rack Management Report — every Rack Store / Rack Picking line
 // (T_RACK_TRANSACTION_DETAIL joined to its T_RACK_TRANSACTION header), with the
 // rack quantity before/after each line. StoredQty / PickedQty split Qty by type
+// (AdjustedQty is signed: + / - correction from a web quantity edit)
 // so the totals show inward vs outward movement for the filtered set.
 // ---------------------------------------------------------------------------
 function buildRackTransactionQuery(filters) {
@@ -617,6 +618,7 @@ function buildRackTransactionQuery(filters) {
             CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END AS StoredQty,
             CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END AS PickedQty,
             CASE WHEN t.TransactionType = 'DELETE' THEN d.Qty ELSE 0 END AS DeletedQty,
+            CASE WHEN t.TransactionType = 'EDIT' THEN d.QtyAfter - d.QtyBefore ELSE 0 END AS AdjustedQty,
             d.QtyBefore AS QtyBefore, d.QtyAfter AS QtyAfter,
             t.CreatedBy AS CreatedBy, t.CreatedAt AS CreatedAt, t.DeviceID AS DeviceID,
             ${MASTER_PART_SELECT}
@@ -631,6 +633,7 @@ function buildRackTransactionQuery(filters) {
         sumSelect: `SUM(CASE WHEN t.TransactionType = 'STORE' THEN d.Qty ELSE 0 END) AS StoredQty,
             SUM(CASE WHEN t.TransactionType = 'PICK' THEN d.Qty ELSE 0 END) AS PickedQty,
             SUM(CASE WHEN t.TransactionType = 'DELETE' THEN d.Qty ELSE 0 END) AS DeletedQty,
+            SUM(CASE WHEN t.TransactionType = 'EDIT' THEN d.QtyAfter - d.QtyBefore ELSE 0 END) AS AdjustedQty,
             COUNT(DISTINCT t.RackTransactionID) AS TransactionCount`,
         replacements
     };

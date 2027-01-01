@@ -701,11 +701,11 @@ async function getRackInventoryReportExportAsync(query) {
 // ---------------------------------------------------------------------------
 // Rack Management Report (Rack Store / Rack Picking transaction lines)
 // ---------------------------------------------------------------------------
-const RACK_TRANSACTION_TYPES = ['STORE', 'PICK', 'DELETE'];
+const RACK_TRANSACTION_TYPES = ['STORE', 'PICK', 'DELETE', 'EDIT'];
 const RACKTRANSACTION_SORT_COLUMNS = {
     transactionNo: 'TransactionNo', transactionType: 'TransactionType', warehouseCode: 'WarehouseCode', rackCode: 'RackCode',
     itemCode: 'ItemCode', 'itemMaster.itemName': 'MasterItemName', grnNo: 'GRNNo', qty: 'Qty', storedQty: 'StoredQty',
-    pickedQty: 'PickedQty', deletedQty: 'DeletedQty', qtyBefore: 'QtyBefore', qtyAfter: 'QtyAfter', createdBy: 'CreatedBy', createdAt: 'CreatedAt'
+    pickedQty: 'PickedQty', deletedQty: 'DeletedQty', adjustedQty: 'AdjustedQty', qtyBefore: 'QtyBefore', qtyAfter: 'QtyAfter', createdBy: 'CreatedBy', createdAt: 'CreatedAt'
 };
 const RACKTRANSACTION_DEFAULT_ORDER = 'CreatedAt DESC';
 const RACKTRANSACTION_TIE_BREAK = 'RackTransactionDetailID DESC';
@@ -715,7 +715,7 @@ const RACKTRANSACTION_EXPORT_COLUMNS = [
     { header: 'Line', data: 'LineNum' }, { header: 'Item Code', data: 'ItemCode' }, { header: 'Item Name', data: 'MasterItemName' },
     { header: 'Item Group', data: 'RackItemGroup' }, { header: 'Item Type', data: 'ItemType' }, { header: 'GRN No', data: 'GRNNo' },
     { header: 'Unique No', data: 'UniqueNumber' }, { header: 'Stored Qty', data: 'StoredQty' }, { header: 'Picked Qty', data: 'PickedQty' },
-    { header: 'Deleted Qty', data: 'DeletedQty' },
+    { header: 'Deleted Qty', data: 'DeletedQty' }, { header: 'Adjusted Qty', data: 'AdjustedQty' },
     { header: 'Rack Qty Before', data: 'QtyBefore' }, { header: 'Rack Qty After', data: 'QtyAfter' },
     { header: 'User', data: 'CreatedBy' }, { header: 'Device', data: 'DeviceID' }
 ];
@@ -762,6 +762,7 @@ function toRackTransactionDto(row) {
         storedQty: toNumberOrNull(row.StoredQty),
         pickedQty: toNumberOrNull(row.PickedQty),
         deletedQty: toNumberOrNull(row.DeletedQty),
+        adjustedQty: toNumberOrNull(row.AdjustedQty),
         qtyBefore: toNumberOrNull(row.QtyBefore),
         qtyAfter: toNumberOrNull(row.QtyAfter),
         createdBy: row.CreatedBy,
@@ -780,7 +781,7 @@ async function getRackTransactionReportAsync(query) {
     return {
         data: rows.map(normalizeDates).map(toRackTransactionDto),
         pagination: buildPagination(page, pageSize, totalRecords),
-        totals: toTotals(totals, { StoredQty: 'storedQty', PickedQty: 'pickedQty', DeletedQty: 'deletedQty', TransactionCount: 'transactionCount' })
+        totals: toTotals(totals, { StoredQty: 'storedQty', PickedQty: 'pickedQty', DeletedQty: 'deletedQty', AdjustedQty: 'adjustedQty', TransactionCount: 'transactionCount' })
     };
 }
 

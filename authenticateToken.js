@@ -178,6 +178,8 @@ const authenticateToken = async (req, res, next) => {
     { endpoint: '/racktransactions',pattern:'report_rackManagement_list', moduleName: 'Rack Management Report', type:'List' },
     // Web Rack Inventory delete (POST /api/rack/rackinventorydelete) — sql/RackInventoryDelete_Migration.sql.
     { endpoint: '/rackinventorydelete',pattern:'inventory_rack_deletes', moduleName: 'Rack Inventory Delete', type:'delete' },
+    // Web Rack Inventory quantity edit (POST /api/rack/rackinventoryedit) — sql/RackInventoryEdit_Migration.sql.
+    { endpoint: '/rackinventoryedit',pattern:'inventory_rack_modifies', moduleName: 'Rack Inventory Edit', type:'update' },
 
     // Label Print Configuration & Printing (routes/labelPrintRoutes.js, mounted at /api/label-print).
     // '/job' covers both POST /job (create) and GET /job/:printJobId/preview — same first segment.
